@@ -20,6 +20,7 @@ updates:
           - "ed25519*"
           - "rand"
           - "rand_core"
+          - "getrandom"
           - "signature"
 
   # Actions are executable inputs to the release. They get the same

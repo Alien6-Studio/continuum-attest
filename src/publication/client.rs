@@ -11,7 +11,6 @@ use std::time::Duration;
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
 use chrono::Utc;
-use rand_core::RngCore;
 use reqwest::{Client, Response, Url};
 
 use super::entry_for_root;
@@ -451,8 +450,7 @@ pub async fn publish(
         record
     } else {
         let mut nonce = [0; 32];
-        rand_core::OsRng
-            .try_fill_bytes(&mut nonce)
+        getrandom::fill(&mut nonce)
             .map_err(|_| anyhow::anyhow!("operating-system randomness unavailable"))?;
         let opening_nonce = hex::encode(nonce);
         let entry = entry_for_root(root, &opening_nonce)?;
