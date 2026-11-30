@@ -620,6 +620,44 @@ fn a_verdict_states_the_period_its_trust_material_covers() {
     assert_eq!(record["trust_material"]["state"], "expired");
 }
 
+/// The instant the bundle is judged at belongs to the caller. The same
+/// receipt and the same untouched store read as not yet valid, current or
+/// expired according to that instant alone, so a recorded verdict does not
+/// change when the calendar does.
+#[test]
+fn the_trust_window_is_judged_at_the_instant_the_caller_gives() {
+    let (producer, key, receipt) = producer_with_signed_receipt();
+    let first = bundle_to(producer.path(), "b1.json", &["--valid-for", "30"]);
+    let recipient = tempfile::tempdir().unwrap();
+    init(recipient.path());
+    let trust = recipient.path().join(".attest/trust");
+    attest()
+        .args(["trust", "import", first.to_str().unwrap(), "--issuer", &key])
+        .current_dir(recipient.path())
+        .assert()
+        .success();
+
+    let state_at = |now: Option<chrono::DateTime<chrono::Utc>>| -> String {
+        let opts = attest::verify::VerifyOptions {
+            check_signatures: true,
+            recompute: false,
+            workspace: producer.path().to_path_buf(),
+            trust_store: Some(trust.clone()),
+            trust_receipt_timestamp: false,
+            now,
+            policy: Default::default(),
+        };
+        let verdict = attest::verify::verify_receipt_file(&receipt, &opts).unwrap();
+        assert_eq!(verdict.verdict, "pass", "{:?}", verdict.checks);
+        verdict.trust_material.expect("trust material stated").state
+    };
+    let at = |s: &str| Some(s.parse::<chrono::DateTime<chrono::Utc>>().unwrap());
+
+    assert_eq!(state_at(None), "current");
+    assert_eq!(state_at(at("2020-01-01T00:00:00Z")), "not-yet-valid");
+    assert_eq!(state_at(at("2999-01-01T00:00:00Z")), "expired");
+}
+
 /// Freshness is about the bundle that vouches for the signer. A newer
 /// bundle from an unrelated issuer must not make the signer's expired
 /// trust material look current, and a key no bundle covers is said so.

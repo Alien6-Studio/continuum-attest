@@ -949,6 +949,7 @@ pub fn sign_receipt_file(
         workspace: workspace.to_path_buf(),
         trust_store: None,
         trust_receipt_timestamp: false,
+        now: None,
         policy: crate::verify::Policy::default(),
     };
     let verdict = crate::verify::verify_receipt_bytes(
