@@ -12,15 +12,7 @@ all-features = true
 # purpose: an entry in `ignore` must come with a comment saying why, who
 # decided, and when it is revisited.
 yanked = "deny"
-ignore = [
-    # chrono is flagged unmaintained; this is not a vulnerability and no
-    # fixed version exists. Why: chrono types are part of the serialized
-    # receipt and verdict formats, so replacing it is a format-affecting
-    # change that belongs with the 1.0 format freeze (#32), not with a
-    # dependency bump. Decided by Ludovic Fernandez on 2026-11-29.
-    # Revisited when #32 lands, and no later than the 1.0 release.
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; migration tracked with the 1.0 format freeze (#32)" },
-]
+ignore = []
 
 [licenses]
 # Permissive licences only, plus MPL-2.0 (file-level copyleft, which does

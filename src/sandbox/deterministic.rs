@@ -1,24 +1,23 @@
+use crate::utc::{Duration as UtcDuration, UtcTime};
 use anyhow::Result;
-use chrono::{DateTime, TimeZone, Utc};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Provides deterministic time for reproducible builds
 pub struct DeterministicTime {
-    fixed_timestamp: Option<DateTime<Utc>>,
-    start_time: DateTime<Utc>,
+    fixed_timestamp: Option<UtcTime>,
+    start_time: UtcTime,
     virtual_offset: Arc<AtomicU64>,
 }
 
 impl DeterministicTime {
     /// Create a new deterministic time provider
-    pub fn new(fixed_timestamp: Option<DateTime<Utc>>) -> Result<Self> {
+    pub fn new(fixed_timestamp: Option<UtcTime>) -> Result<Self> {
         let start_time = fixed_timestamp.unwrap_or_else(|| {
             // Use a fixed timestamp for reproducibility if none provided
-            Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0)
-                .single()
-                .expect("2024-01-01T00:00:00Z is a valid, unambiguous UTC timestamp")
+            UtcTime::from_ymd_hms(2024, 1, 1, 0, 0, 0)
+                .expect("2024-01-01T00:00:00Z is a valid UTC timestamp")
         });
 
         Ok(Self {
@@ -29,14 +28,14 @@ impl DeterministicTime {
     }
 
     /// Get the current deterministic time
-    pub fn current_time(&self) -> DateTime<Utc> {
+    pub fn current_time(&self) -> UtcTime {
         if let Some(fixed) = self.fixed_timestamp {
             // Always return the same fixed timestamp
             fixed
         } else {
             // Return start time plus virtual offset
             let offset_secs = self.virtual_offset.load(Ordering::SeqCst);
-            self.start_time + chrono::Duration::seconds(offset_secs as i64)
+            self.start_time + UtcDuration::seconds(offset_secs as i64)
         }
     }
 
@@ -59,65 +58,56 @@ impl DeterministicTime {
         env.insert("ATTEST_DETERMINISTIC_TIME".to_string(), "1".to_string());
         env.insert(
             "ATTEST_FIXED_TIMESTAMP".to_string(),
-            current.timestamp().to_string(),
+            current.unix_seconds().to_string(),
         );
         env.insert(
             "ATTEST_FIXED_TIME_RFC3339".to_string(),
-            current.to_rfc3339(),
+            current.to_rfc3339_plus00(),
         );
 
         // Unix timestamp variants
         env.insert(
             "ATTEST_UNIX_TIMESTAMP".to_string(),
-            current.timestamp().to_string(),
+            current.unix_seconds().to_string(),
         );
         env.insert(
             "ATTEST_UNIX_TIMESTAMP_MS".to_string(),
-            current.timestamp_millis().to_string(),
+            current.unix_millis().to_string(),
         );
 
         // Date components for scripts that need them
-        env.insert("ATTEST_YEAR".to_string(), current.format("%Y").to_string());
-        env.insert("ATTEST_MONTH".to_string(), current.format("%m").to_string());
-        env.insert("ATTEST_DAY".to_string(), current.format("%d").to_string());
-        env.insert("ATTEST_HOUR".to_string(), current.format("%H").to_string());
+        env.insert("ATTEST_YEAR".to_string(), format!("{:04}", current.year()));
+        env.insert(
+            "ATTEST_MONTH".to_string(),
+            format!("{:02}", current.month()),
+        );
+        env.insert("ATTEST_DAY".to_string(), format!("{:02}", current.day()));
+        env.insert("ATTEST_HOUR".to_string(), format!("{:02}", current.hour()));
         env.insert(
             "ATTEST_MINUTE".to_string(),
-            current.format("%M").to_string(),
+            format!("{:02}", current.minute()),
         );
         env.insert(
             "ATTEST_SECOND".to_string(),
-            current.format("%S").to_string(),
+            format!("{:02}", current.second()),
         );
 
         // ISO format
-        env.insert(
-            "ATTEST_ISO_DATE".to_string(),
-            current.format("%Y-%m-%d").to_string(),
-        );
-        env.insert(
-            "ATTEST_ISO_DATETIME".to_string(),
-            current.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-        );
+        env.insert("ATTEST_ISO_DATE".to_string(), current.format_date());
+        env.insert("ATTEST_ISO_DATETIME".to_string(), current.to_rfc3339_secs());
 
         // Build-specific variables commonly used
         env.insert(
             "BUILD_TIMESTAMP".to_string(),
-            current.timestamp().to_string(),
+            current.unix_seconds().to_string(),
         );
-        env.insert(
-            "BUILD_DATE".to_string(),
-            current.format("%Y-%m-%d").to_string(),
-        );
-        env.insert(
-            "BUILD_TIME".to_string(),
-            current.format("%H:%M:%S").to_string(),
-        );
+        env.insert("BUILD_DATE".to_string(), current.format_date());
+        env.insert("BUILD_TIME".to_string(), current.format_time());
 
         // Set SOURCE_DATE_EPOCH for reproducible builds
         env.insert(
             "SOURCE_DATE_EPOCH".to_string(),
-            current.timestamp().to_string(),
+            current.unix_seconds().to_string(),
         );
 
         env
@@ -125,12 +115,12 @@ impl DeterministicTime {
 
     /// Generate deterministic random seed based on current time
     pub fn deterministic_seed(&self) -> u64 {
-        self.current_time().timestamp() as u64
+        self.current_time().unix_seconds() as u64
     }
 
     /// Get a deterministic temporary directory name
     pub fn temp_dir_name(&self, prefix: &str) -> String {
-        format!("{}_{}", prefix, self.current_time().timestamp())
+        format!("{}_{}", prefix, self.current_time().unix_seconds())
     }
 }
 

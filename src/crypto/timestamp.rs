@@ -16,9 +16,8 @@
 //! authority's certificate is pinned in the trust store, the same way signer
 //! keys are.
 
+use crate::utc::UtcTime;
 use std::time::Duration;
-
-use chrono::{DateTime, Utc};
 
 use thiserror::Error;
 
@@ -265,7 +264,7 @@ fn request_token_blocking(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimestampInfo {
     /// The instant the authority states it received the imprint.
-    pub gen_time: DateTime<Utc>,
+    pub gen_time: UtcTime,
     /// The authority's policy OID, dotted. Identifies the practices the
     /// authority claims to follow; worth surfacing because two tokens from
     /// the same authority under different policies do not mean the same
@@ -350,22 +349,47 @@ fn encapsulated_tst_info(token_der: &[u8]) -> Result<&[u8], TimestampError> {
 /// offered by any authority we accept: `YYYYMMDDHHMMSSZ`. Fractional forms
 /// exist in the wild, so a trailing `.sss` is tolerated and truncated —
 /// sub-second precision changes nothing we assert.
-fn parse_generalized_time(raw: &[u8]) -> Result<DateTime<Utc>, TimestampError> {
+fn parse_generalized_time(raw: &[u8]) -> Result<UtcTime, TimestampError> {
     let text =
         std::str::from_utf8(raw).map_err(|_| TimestampError::Malformed("genTime is not ASCII"))?;
     let stripped = text
         .strip_suffix('Z')
         .ok_or(TimestampError::Unsupported("genTime is not UTC"))?;
     let seconds = stripped.split('.').next().unwrap_or(stripped);
-    chrono::NaiveDateTime::parse_from_str(seconds, "%Y%m%d%H%M%S")
-        .map(|naive| naive.and_utc())
-        .map_err(|_| TimestampError::Malformed("genTime is not a valid instant"))
+    digits_to_instant(seconds).ok_or(TimestampError::Malformed("genTime is not a valid instant"))
+}
+
+/// `YYYYMMDDHHMMSS`, exactly fourteen ASCII digits, as a UTC instant.
+///
+/// Stricter than chrono's `%Y%m%d%H%M%S` was, which also took shorter runs
+/// by letting the last fields shrink (`2026010203045` read as 04:05 -> 5 s).
+/// DER fixes this form at fourteen digits, so a shorter run is a malformed
+/// token, not a lenient one. A leap second (`60`) names no Unix instant and
+/// is refused; see `crate::utc`.
+fn digits_to_instant(digits: &str) -> Option<UtcTime> {
+    let b = digits.as_bytes();
+    if b.len() != 14 || !b.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let n = |range: std::ops::Range<usize>| -> u32 {
+        b[range]
+            .iter()
+            .fold(0, |acc, d| acc * 10 + u32::from(d - b'0'))
+    };
+    UtcTime::from_ymd_hms(
+        i32::try_from(n(0..4)).ok()?,
+        u8::try_from(n(4..6)).ok()?,
+        u8::try_from(n(6..8)).ok()?,
+        u8::try_from(n(8..10)).ok()?,
+        u8::try_from(n(10..12)).ok()?,
+        u8::try_from(n(12..14)).ok()?,
+    )
 }
 
 /// `UTCTime` carries a two-digit year. RFC 5280 fixes the pivot at 50:
 /// 50-99 are 1950-1999, 00-49 are 2000-2049. Certificates outliving that
 /// window must use `GeneralizedTime`, which this reader also accepts.
-fn parse_utc_time(raw: &[u8]) -> Result<DateTime<Utc>, TimestampError> {
+fn parse_utc_time(raw: &[u8]) -> Result<UtcTime, TimestampError> {
     let text =
         std::str::from_utf8(raw).map_err(|_| TimestampError::Malformed("UTCTime is not ASCII"))?;
     let stripped = text
@@ -383,9 +407,7 @@ fn parse_utc_time(raw: &[u8]) -> Result<DateTime<Utc>, TimestampError> {
         .map_err(|_| TimestampError::Malformed("UTCTime year is not a number"))?;
     let century = if two_digit >= 50 { 1900 } else { 2000 };
     let full = format!("{}{}", century + two_digit, &stripped[2..]);
-    chrono::NaiveDateTime::parse_from_str(&full, "%Y%m%d%H%M%S")
-        .map(|naive| naive.and_utc())
-        .map_err(|_| TimestampError::Malformed("UTCTime is not a valid instant"))
+    digits_to_instant(&full).ok_or(TimestampError::Malformed("UTCTime is not a valid instant"))
 }
 
 /// Render an OID's DER contents as dotted decimal.
@@ -539,7 +561,7 @@ impl<'a> Der<'a> {
     }
 
     /// `Time ::= CHOICE { utcTime UTCTime, generalTime GeneralizedTime }`.
-    fn time(&mut self) -> Result<DateTime<Utc>, TimestampError> {
+    fn time(&mut self) -> Result<UtcTime, TimestampError> {
         match self.peek() {
             Some(TAG_UTC_TIME) => parse_utc_time(self.take(TAG_UTC_TIME)?),
             Some(TAG_GENERALIZED_TIME) => parse_generalized_time(self.take(TAG_GENERALIZED_TIME)?),
@@ -784,7 +806,7 @@ pub fn verify_token(
 
     if info.gen_time < signer.not_before || info.gen_time > signer.not_after {
         return Err(TimestampError::CertificateNotValidThen(
-            info.gen_time.to_rfc3339(),
+            info.gen_time.to_rfc3339_plus00(),
         ));
     }
 
@@ -967,8 +989,8 @@ struct Certificate<'a> {
     public_key: &'a [u8],
     signature: &'a [u8],
     signature_algorithm: Sha2Algorithm,
-    not_before: DateTime<Utc>,
-    not_after: DateTime<Utc>,
+    not_before: UtcTime,
+    not_after: UtcTime,
     /// Whether the certificate carries the extended key usage RFC 3161 §2.3
     /// requires of a timestamping authority.
     ///

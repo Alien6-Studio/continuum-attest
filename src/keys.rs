@@ -24,10 +24,10 @@
 //! naming a key whose `.pub` is missing or derives to a different id, does
 //! not load at all: an unreadable policy is refused, never read as trust.
 
+use crate::utc::UtcTime;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use chrono::{DateTime, Utc};
 use ed25519_dalek::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -82,7 +82,7 @@ pub struct TrustEntry {
     pub name: String,
     pub status: KeyStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<UtcTime>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,7 +205,7 @@ pub struct KeyListing {
     pub name: String,
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<UtcTime>,
     pub private_key_present: bool,
 }
 
@@ -368,7 +368,7 @@ impl KeyStore {
         match policy.keys.iter_mut().find(|k| k.id == id) {
             Some(entry) => {
                 entry.status = KeyStatus::Revoked;
-                entry.revoked_at = Some(Utc::now());
+                entry.revoked_at = Some(UtcTime::now());
                 policy.save(&self.trust_dir())?;
                 Ok(true)
             }

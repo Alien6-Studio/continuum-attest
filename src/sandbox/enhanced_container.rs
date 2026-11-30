@@ -3,6 +3,7 @@
 //! This module extends the basic container sandbox with seccomp filtering,
 //! filesystem isolation, and violation detection for maximum security.
 
+use crate::utc::UtcTime;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -588,7 +589,7 @@ impl EnhancedContainerSandbox {
             if line.contains("seccomp") && (line.contains("killed") || line.contains("denied")) {
                 // Extract violation information
                 let violation = SeccompViolation {
-                    timestamp: chrono::Utc::now(),
+                    timestamp: UtcTime::now(),
                     pid: self.extract_pid_from_log(line).unwrap_or(0),
                     syscall: self
                         .extract_syscall_from_log(line)
@@ -662,7 +663,7 @@ impl EnhancedContainerSandbox {
                 "policy_summary": self.filesystem_security.get_policy_summary(),
                 "violations": serde_json::from_str::<serde_json::Value>(&filesystem_violations)?,
             },
-            "generated_at": chrono::Utc::now().to_rfc3339(),
+            "generated_at": UtcTime::now().to_rfc3339_plus00(),
         });
 
         serde_json::to_string_pretty(&report).context("Failed to generate security report")

@@ -25,13 +25,13 @@
 //! joining loses the boundaries between arguments and two different
 //! executions would then share every hash a receipt records.
 
+use crate::utc::UtcTime;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use chrono::Utc;
 
 use crate::storage::{write_receipt_unique, Receipt, StepResult, Storage};
 
@@ -263,7 +263,7 @@ fn run_wrap_inner(
             stderr,
             capsule_hash: None,
         }],
-        timestamp: Utc::now(),
+        timestamp: UtcTime::now(),
         total_duration_secs: duration_secs,
         signature: None,
         signer_public_key: None,
@@ -331,7 +331,7 @@ fn run_wrap_inner(
     let receipts_dir = options.workspace.join(".attest").join("receipts");
     std::fs::create_dir_all(&receipts_dir)
         .with_context(|| format!("cannot create {}", receipts_dir.display()))?;
-    let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let stamp = UtcTime::now().format_compact();
     let label = sanitize_label(&options.name);
     let receipt_path = write_receipt_unique(
         &receipts_dir,

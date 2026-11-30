@@ -9,7 +9,7 @@ use attest::executor::{Executor, ExecutorConfig};
 use attest::pipeline::{Pipeline, Step};
 use attest::sandbox::{ContainerRuntime, IsolationLevel, ResourceLimits, SandboxConfig};
 use attest::storage::Storage;
-use chrono::Datelike;
+use attest::utc::UtcTime;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -281,7 +281,7 @@ async fn test_executor_creation_and_basic_execution() -> Result<()> {
 async fn test_isolated_execution_mode() -> Result<()> {
     let mut ctx = TestExecutionContext::new().await?;
 
-    let fixed_ts = chrono::Utc::now();
+    let fixed_ts = UtcTime::now();
     let config = ExecutorConfig {
         isolated: true,
         deterministic: true,

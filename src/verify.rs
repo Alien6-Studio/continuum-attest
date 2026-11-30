@@ -3,6 +3,7 @@
 //! Checks run in order — schema, consistency, signature, recompute — and are
 //! reported independently. All checks are local; no network I/O is performed.
 
+use crate::utc::UtcTime;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -35,7 +36,7 @@ pub struct VerifyOptions {
     /// clock, which is what a recipient verifying today wants; a fixed
     /// instant makes a verdict reproducible, so a recorded case keeps its
     /// expected result after the bundle it relies on has expired.
-    pub now: Option<chrono::DateTime<chrono::Utc>>,
+    pub now: Option<UtcTime>,
     /// What the caller requires of the evidence, beyond "no check failed".
     pub policy: Policy,
 }
@@ -214,7 +215,7 @@ pub struct TrustMaterial {
     pub state: String,
     pub issuer: Option<String>,
     pub sequence: Option<u64>,
-    pub valid_until: Option<chrono::DateTime<chrono::Utc>>,
+    pub valid_until: Option<UtcTime>,
     /// What the state was judged against. Always `local clock`; stated so
     /// that a reader does not assume trusted time.
     pub judged_by: String,
@@ -499,7 +500,7 @@ pub fn verify_receipt_bytes(
     let trust_material = trust_material(
         opts,
         signed_by.as_deref(),
-        opts.now.unwrap_or_else(chrono::Utc::now),
+        opts.now.unwrap_or_else(UtcTime::now),
         &mut warnings,
     );
     let execution = receipt
@@ -533,7 +534,7 @@ pub fn verify_receipt_bytes(
 fn trust_material(
     opts: &VerifyOptions,
     signer_public_key: Option<&str>,
-    now: chrono::DateTime<chrono::Utc>,
+    now: UtcTime,
     warnings: &mut Vec<String>,
 ) -> TrustMaterial {
     let store = opts
@@ -656,10 +657,7 @@ fn consistency_check(receipt: &Receipt) -> Check {
 /// then uses to judge revocation. A receipt without a token is not a
 /// failure — timestamping is opt-in — but it does mean nothing independent
 /// says when it was signed.
-fn timestamp_check(
-    receipt: &Receipt,
-    opts: &VerifyOptions,
-) -> (Check, Option<chrono::DateTime<chrono::Utc>>) {
+fn timestamp_check(receipt: &Receipt, opts: &VerifyOptions) -> (Check, Option<UtcTime>) {
     use base64::Engine as _;
 
     let Some(encoded) = &receipt.timestamp_token else {
@@ -726,7 +724,7 @@ fn timestamp_check(
         Ok(verified) => {
             let detail = format!(
                 "signature timestamped {} by {}",
-                verified.info.gen_time.to_rfc3339(),
+                verified.info.gen_time.to_rfc3339_plus00(),
                 verified.signer
             );
             (
@@ -745,7 +743,7 @@ fn timestamp_check(
 fn signature_check(
     receipt: &Receipt,
     opts: &VerifyOptions,
-    trusted_time: Option<chrono::DateTime<chrono::Utc>>,
+    trusted_time: Option<UtcTime>,
     warnings: &mut Vec<String>,
 ) -> (Check, Option<String>) {
     let (signature, public_key_hex) = match (&receipt.signature, &receipt.signer_public_key) {
@@ -867,7 +865,7 @@ fn signature_check(
                     );
                 }
             };
-            if signed_at > revoked_at {
+            if signed_at >= revoked_at {
                 (
                     check(
                         "signature",
@@ -899,7 +897,7 @@ fn signature_check(
 
 enum KeyTrust {
     Trusted,
-    Revoked(chrono::DateTime<chrono::Utc>),
+    Revoked(UtcTime),
     Unknown,
 }
 
@@ -911,6 +909,36 @@ enum KeyTrust {
 /// signing key `.attest/keys/public.key` so a repository can verify its own
 /// receipts without a trust store.
 fn key_trust_status(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyTrust> {
+    let status = key_trust_in_store(opts, public_key_hex)?;
+    let store = opts
+        .trust_store
+        .clone()
+        .unwrap_or_else(|| opts.workspace.join(".attest").join("trust"));
+    if !store.is_dir() || matches!(status, KeyTrust::Unknown) {
+        return Ok(status);
+    }
+    // A bundle this store accepted is evidence of a revocation that
+    // `trust.toml` may have lost (edited, restored from a backup). The
+    // revocation wins; of two dates the earlier one wins, as on import.
+    let mut earliest = match status {
+        KeyTrust::Revoked(at) => Some(at),
+        _ => None,
+    };
+    for bundle in crate::trust::accepted_bundles(&store)? {
+        for key in bundle.keys.iter().filter(|k| {
+            k.public_key == public_key_hex && k.status == crate::keys::KeyStatus::Revoked
+        }) {
+            let at = key.revoked_at.unwrap_or(UtcTime::MIN);
+            earliest = Some(earliest.map_or(at, |known| known.min(at)));
+        }
+    }
+    Ok(match earliest {
+        Some(at) => KeyTrust::Revoked(at),
+        None => status,
+    })
+}
+
+fn key_trust_in_store(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyTrust> {
     let store = opts
         .trust_store
         .clone()
@@ -930,7 +958,7 @@ fn key_trust_status(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyTru
                     crate::keys::KeyStatus::Revoked => match entry.revoked_at {
                         Some(at) => KeyTrust::Revoked(at),
                         // revoked without a date: treat as always revoked
-                        None => KeyTrust::Revoked(chrono::DateTime::<chrono::Utc>::MIN_UTC),
+                        None => KeyTrust::Revoked(UtcTime::MIN),
                     },
                 },
                 // A `.pub` file says the key exists. Only a policy entry
@@ -990,7 +1018,7 @@ fn recompute_check(receipt: &Receipt, workspace: &Path) -> Check {
         Some(crate::storage::ExecutionDescriptor::Wrapped { command }) => {
             return wrapped_recompute_check(receipt, workspace, command);
         }
-        Some(crate::storage::ExecutionDescriptor::Native) => {
+        Some(crate::storage::ExecutionDescriptor::Native {}) => {
             return native_recompute_check(receipt, workspace);
         }
         None => {}

@@ -4,7 +4,7 @@
 //! not covered by the basic unit tests.
 
 use anyhow::Result;
-use chrono::Utc;
+use attest::utc::UtcTime;
 use std::collections::HashMap;
 use tempfile::TempDir;
 
@@ -30,7 +30,7 @@ fn create_test_event(
         causal_parents: parents,
         input_hash: format!("input_{}", event_id),
         output_hash: format!("output_{}", event_id),
-        timestamp: Utc::now(),
+        timestamp: UtcTime::now(),
         exit_code,
         pipeline_hash: "test_pipeline".to_string(),
         environment_hash: "test_env".to_string(),
@@ -355,7 +355,7 @@ fn test_causal_chain_serialization() {
             create_test_event("event1", "step1", vec![], 0),
             create_test_event("event2", "step2", vec!["event1".to_string()], 0),
         ],
-        created_at: Utc::now(),
+        created_at: UtcTime::now(),
         chain_hash: "chain_hash_123".to_string(),
         chain_signature: None,
     };

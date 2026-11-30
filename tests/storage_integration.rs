@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use attest::storage::{Receipt, StepResult, Storage};
-use chrono::Utc;
+use attest::utc::{Duration as UtcDuration, UtcTime};
 use std::fs;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -36,7 +36,7 @@ fn create_sample_receipt(pipeline_hash: &str, step_count: usize) -> Receipt {
         schema_version: Some(1),
         pipeline_hash: pipeline_hash.to_string(),
         steps,
-        timestamp: Utc::now(),
+        timestamp: UtcTime::now(),
         total_duration_secs: step_count as u64 * 10,
         signature: if pipeline_hash.contains("signed") {
             Some(format!("signature_for_{}", pipeline_hash))
@@ -302,11 +302,11 @@ async fn test_receipt_management_lifecycle() -> Result<()> {
     // field at millisecond resolution; two receipts sharing a millisecond
     // silently collide on the same filename (last write wins). Giving each
     // sample receipt here an explicit, distinct `timestamp` (rather than
-    // relying on `Utc::now()` calls made microseconds apart, or on
+    // relying on `UtcTime::now()` calls made microseconds apart, or on
     // real-time delays between saves, both of which can still land in the
     // same millisecond) makes each receipt's filename deterministically
     // unique.
-    let base_time = Utc::now();
+    let base_time = UtcTime::now();
     let mut receipts = vec![
         create_sample_receipt("pipeline_1", 5),
         create_sample_receipt("signed_pipeline_2", 10),
@@ -315,7 +315,7 @@ async fn test_receipt_management_lifecycle() -> Result<()> {
         create_sample_receipt("failed_pipeline_5", 12),
     ];
     for (i, receipt) in receipts.iter_mut().enumerate() {
-        receipt.timestamp = base_time + chrono::Duration::milliseconds(10 * i as i64);
+        receipt.timestamp = base_time + UtcDuration::milliseconds(10 * i as i64);
     }
 
     let mut receipt_paths = Vec::new();
@@ -444,12 +444,12 @@ async fn test_concurrent_storage_operations() -> Result<()> {
     // distinct `timestamp` instead avoids the collision deterministically
     // while still exercising truly concurrent `Arc<Storage>` access via
     // `join_all` (the saves themselves are not artificially delayed).
-    let base_time = Utc::now();
+    let base_time = UtcTime::now();
     let save_futures: Vec<_> = (0..10)
         .map(|i| {
             let storage = Arc::clone(&storage);
             let mut receipt = create_sample_receipt(&format!("concurrent_{}", i), 3);
-            receipt.timestamp = base_time + chrono::Duration::milliseconds(10 * i as i64);
+            receipt.timestamp = base_time + UtcDuration::milliseconds(10 * i as i64);
             async move { storage.save_receipt(&receipt).await }
         })
         .collect();

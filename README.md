@@ -7,10 +7,11 @@
 [![MSRV](https://img.shields.io/crates/msrv/continuum-attest.svg)](Cargo.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-`attest` runs your pipeline, hashes every declared input and output, and writes
-a signed receipt of what actually happened. Anyone holding that receipt can
-re-derive the hashes from the source and confirm that the artifact you shipped
-came from the code you claim — without trusting your CI, your runner, or you.
+`attest` runs your pipeline, hashes the declared inputs and outputs, and can
+sign a receipt of the build. Recipients can verify the signature and check
+that delivered files match the recorded hashes offline, using keys and a
+policy they choose. The integrity of the build runner remains a separate
+assumption.
 
 It is a single binary. It works on a laptop, in an existing GitHub Actions or
 GitLab CI job, or disconnected from any network.
@@ -254,8 +255,10 @@ bundle its revocations are current up to, and warns when that bundle has
 expired, because a verifier offline for a year cannot honestly claim to know
 about revocations issued last week.
 
-Attestation is also not compliance. A green `attest verify` says the artifact
-matches the source; it says nothing about whether either is any good.
+A passing verdict establishes the properties that the verifier checked and
+the recipient's policy required. When artifact hashes are checked, matching
+hashes establish consistency with the signed receipt. See the
+[threat model](docs/threat-model.md) for the assumptions behind each check.
 
 ## Install
 
@@ -299,17 +302,22 @@ to ask you to trust an unattested download.
 
 ## Status
 
-Version 0.4 — Glass Ocean. Existing GitHub and GitLab jobs can wrap their
-build command, sign its receipt, and publish a release evidence archive. The
-recipient verifies artifact bytes and successful execution offline against
-independently configured keys. An optional Sigstore bundle establishes the
+The latest stable release is 0.4.0 (Glass Ocean). The
+[Distant Bloom release candidate](docs/releases/1.0.0-rc.1.md) puts the 1.0
+verification contract up for review.
+
+Existing GitHub and GitLab jobs can wrap their build command, sign its receipt,
+and publish a release evidence archive. The recipient can check artifact bytes
+and the recorded execution result offline against independently configured keys.
+An optional Sigstore bundle establishes the
 workflow's issuer, repository, workflow identity and source revision; this
 path requires Cosign 3 and a separately provisioned Sigstore trusted root.
 See the [producer and recipient guide](docs/ci-adoption.md) for both CI systems,
 policy examples and rejection scenarios.
 
-Existing receipts retain their signing bytes. New wrapped receipts also record
-their execution mode and canonical command arguments for independent recomputation.
+Receipt schema 3 keeps its signing encoding. The release candidate notes
+describe the tighter parsing rules. Wrapped receipts record their execution
+mode and canonical command arguments for independent recomputation.
 Local key signing,
 trust bundles, capsules, causal archives and in-toto/SLSA interop remain
 available. The release archive uses [`attest-evidence/v2`](docs/evidence-format.md);

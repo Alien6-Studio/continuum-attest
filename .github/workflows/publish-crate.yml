@@ -4,15 +4,13 @@ name: Publish crate
 # reason the binaries are: a release nobody can reproduce is a release nobody
 # can check.
 #
-# Two triggers, because the first publish cannot use the second path:
+# Two triggers for publishing stable versions:
 #
-#   release: published   the durable route. Every GitHub release publishes the
-#                        matching version, after the binaries and the SBOM are
-#                        already attached.
-#   workflow_dispatch    the bootstrap and the recovery route. A tag whose own
-#                        workflow predates this file can still be published,
-#                        and a run that dies between `package` and `publish`
-#                        can be retried without cutting a new tag.
+#   release: published   runs for stable GitHub releases that emit a workflow
+#                        event.
+#   workflow_dispatch    publishes an existing stable tag. Use it for the
+#                        GitHub release created by release.yml, whose
+#                        GITHUB_TOKEN does not trigger another workflow.
 
 on:
   release:
@@ -50,6 +48,7 @@ permissions:
 jobs:
   publish:
     name: cargo publish
+    if: ${{ github.event_name != 'release' || !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     # The same environment that gates the GitHub release. The trusted
     # publishing configuration names it too, so a workflow that skipped the
@@ -61,7 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag || github.event.release.tag_name }}
+          ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
           persist-credentials: false
 
       # Pinned to match ci.yml and release.yml: a publish must not fail on a
@@ -75,7 +74,7 @@ jobs:
       # The tag and the manifest must agree. Publishing 0.1.0 from a tree
       # tagged v0.2.0 would put a version on crates.io that matches no
       # release, and crates.io versions cannot be deleted afterwards.
-      - name: Check the tag against Cargo.toml
+      - name: Check that the tag matches a stable Cargo.toml version
         env:
           REF: ${{ inputs.tag || github.event.release.tag_name }}
         run: |
@@ -85,7 +84,15 @@ jobs:
             echo "tag $REF does not match Cargo.toml version $manifest" >&2
             exit 1
           fi
+          if [[ "${manifest%%+*}" == *-* ]]; then
+            echo "pre-release $manifest is distributed through GitHub Releases only" >&2
+            exit 1
+          fi
           echo "publishing $manifest from $REF"
+
+      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+        with:
+          arguments: --all-features --locked
 
       # --locked so what reaches crates.io is built from the reviewed
       # Cargo.lock, not from whatever the resolver prefers today.

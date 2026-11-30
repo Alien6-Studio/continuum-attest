@@ -1,7 +1,7 @@
 //! Receipt handling for execution tracking
 
+use crate::utc::{Duration as UtcDuration, UtcTime};
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -14,9 +14,9 @@ pub struct Receipt {
     /// Hash of the pipeline configuration
     pub pipeline_hash: String,
     /// Timestamp when execution started
-    pub start_time: DateTime<Utc>,
+    pub start_time: UtcTime,
     /// Timestamp when execution completed
-    pub end_time: Option<DateTime<Utc>>,
+    pub end_time: Option<UtcTime>,
     /// Overall execution status
     pub status: ExecutionStatus,
     /// Individual step results
@@ -66,9 +66,9 @@ pub struct StepResult {
     /// Standard error from step
     pub stderr: String,
     /// Timestamp when step started
-    pub start_time: DateTime<Utc>,
+    pub start_time: UtcTime,
     /// Timestamp when step completed
-    pub end_time: DateTime<Utc>,
+    pub end_time: UtcTime,
 }
 
 impl Receipt {
@@ -77,7 +77,7 @@ impl Receipt {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             pipeline_hash,
-            start_time: Utc::now(),
+            start_time: UtcTime::now(),
             end_time: None,
             status: ExecutionStatus::InProgress,
             step_results: Vec::new(),
@@ -90,11 +90,11 @@ impl Receipt {
 
     /// Mark the receipt as completed with the given status
     pub fn complete(&mut self, status: ExecutionStatus) {
-        self.end_time = Some(Utc::now());
+        self.end_time = Some(UtcTime::now());
         self.status = status;
 
         if let Some(end_time) = self.end_time {
-            self.total_duration_secs = Some((end_time - self.start_time).num_seconds() as u64);
+            self.total_duration_secs = Some((end_time - self.start_time).whole_seconds() as u64);
         }
     }
 
@@ -187,7 +187,7 @@ impl StepResult {
         stdout: String,
         stderr: String,
     ) -> Self {
-        let now = Utc::now();
+        let now = UtcTime::now();
         Self {
             name,
             input_hash,
@@ -205,7 +205,7 @@ impl StepResult {
     /// Set the duration for this step
     pub fn with_duration(mut self, duration_secs: u64) -> Self {
         self.duration_secs = duration_secs;
-        self.end_time = self.start_time + chrono::Duration::seconds(duration_secs as i64);
+        self.end_time = self.start_time + UtcDuration::seconds(duration_secs as i64);
         self
     }
 

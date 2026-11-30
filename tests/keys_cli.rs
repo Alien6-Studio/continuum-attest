@@ -2,6 +2,7 @@
 //! store, exercised via the built binary.
 
 use assert_cmd::Command;
+use attest::utc::UtcTime;
 use std::path::{Path, PathBuf};
 
 fn attest() -> Command {
@@ -175,7 +176,7 @@ fn revocation_semantics() {
 
     let receipt_before = run_signed(tmp.path(), &id);
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    let between = chrono::Utc::now();
+    let between = UtcTime::now();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     std::fs::write(tmp.path().join("in.txt"), "payload v2").unwrap();
     let receipt_after = run_signed(tmp.path(), &id);
@@ -194,7 +195,7 @@ fn revocation_semantics() {
         .lines()
         .map(|line| {
             if line.starts_with("revoked_at = ") {
-                format!("revoked_at = \"{}\"", between.to_rfc3339())
+                format!("revoked_at = \"{}\"", between.to_rfc3339_plus00())
             } else {
                 line.to_string()
             }

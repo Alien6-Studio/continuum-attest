@@ -1,3 +1,4 @@
+use crate::utc::UtcTime;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::Path;
@@ -156,7 +157,7 @@ impl ContainerSandbox {
                     image_digest: self.config.image.clone(),
                     signature_info: None,
                     messages: vec!["Image verification disabled".to_string()],
-                    verified_at: chrono::Utc::now(),
+                    verified_at: UtcTime::now(),
                 })
             }
         }

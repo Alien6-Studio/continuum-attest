@@ -1,5 +1,5 @@
+use crate::utc::UtcTime;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -118,7 +118,7 @@ fn environment_control(hermetic_env: bool) -> IsolationControl {
 pub struct SandboxConfig {
     pub isolation_level: IsolationLevel,
     pub deterministic_time: bool,
-    pub fixed_timestamp: Option<DateTime<Utc>>,
+    pub fixed_timestamp: Option<UtcTime>,
     pub resource_limits: ResourceLimits,
     pub network_policy: NetworkPolicy,
     pub filesystem_policy: FilesystemPolicy,
@@ -911,7 +911,7 @@ pub struct SandboxResult {
     pub stdout: String,
     pub stderr: String,
     pub execution_time: Duration,
-    pub deterministic_timestamp: Option<DateTime<Utc>>,
+    pub deterministic_timestamp: Option<UtcTime>,
     pub resource_usage: ResourceUsage,
     pub isolation_violations: Vec<IsolationViolation>,
 }
@@ -929,7 +929,7 @@ pub struct ResourceUsage {
 pub struct IsolationViolation {
     pub violation_type: ViolationType,
     pub description: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcTime,
 }
 
 #[derive(Debug, Clone)]

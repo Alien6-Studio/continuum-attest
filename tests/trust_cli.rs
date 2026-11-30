@@ -3,6 +3,7 @@
 //! over what period it is valid, and whether anything in it was altered.
 
 use assert_cmd::Command;
+use attest::utc::UtcTime;
 use predicates::prelude::*;
 use std::path::Path;
 
@@ -85,11 +86,9 @@ fn bundle_says_who_issued_it_until_when_and_what_it_covers() {
         revoked["revoked_at"].is_string(),
         "a revocation carries its moment"
     );
-    let issued =
-        chrono::DateTime::parse_from_rfc3339(report["issued_at"].as_str().unwrap()).unwrap();
-    let until =
-        chrono::DateTime::parse_from_rfc3339(report["valid_until"].as_str().unwrap()).unwrap();
-    assert_eq!((until - issued).num_days(), 30);
+    let issued = UtcTime::parse_rfc3339(report["issued_at"].as_str().unwrap()).unwrap();
+    let until = UtcTime::parse_rfc3339(report["valid_until"].as_str().unwrap()).unwrap();
+    assert_eq!((until - issued).whole_days(), 30);
     assert!(report["checks"]
         .as_array()
         .unwrap()
@@ -637,7 +636,7 @@ fn the_trust_window_is_judged_at_the_instant_the_caller_gives() {
         .assert()
         .success();
 
-    let state_at = |now: Option<chrono::DateTime<chrono::Utc>>| -> String {
+    let state_at = |now: Option<UtcTime>| -> String {
         let opts = attest::verify::VerifyOptions {
             check_signatures: true,
             recompute: false,
@@ -651,7 +650,7 @@ fn the_trust_window_is_judged_at_the_instant_the_caller_gives() {
         assert_eq!(verdict.verdict, "pass", "{:?}", verdict.checks);
         verdict.trust_material.expect("trust material stated").state
     };
-    let at = |s: &str| Some(s.parse::<chrono::DateTime<chrono::Utc>>().unwrap());
+    let at = |s: &str| Some(s.parse::<UtcTime>().unwrap());
 
     assert_eq!(state_at(None), "current");
     assert_eq!(state_at(at("2020-01-01T00:00:00Z")), "not-yet-valid");
