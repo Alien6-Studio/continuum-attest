@@ -2,6 +2,7 @@
 //! commands. A submission is recorded before the first request. Confirmation
 //! requires the same local proof checks the recipient performs offline.
 
+use crate::utc::UtcTime;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,6 @@ use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
-use chrono::Utc;
 use reqwest::{Client, Response, Url};
 
 use super::entry_for_root;
@@ -336,7 +336,7 @@ async fn obtain_inclusion(
         .find_map(|attempt| attempt.returned_index);
     while index.is_none() && record.submissions.len() < MAX_SUBMISSIONS {
         record.submissions.push(Submission {
-            started_at: Utc::now(),
+            started_at: UtcTime::now(),
             returned_index: None,
         });
         // This is the disclosure boundary: record exact intent before POST.
@@ -465,7 +465,7 @@ pub async fn publish(
                 .submit_url
                 .clone()
                 .context("missing submission URL")?,
-            created_at: Utc::now(),
+            created_at: UtcTime::now(),
             submissions: vec![],
             outcome: PublicationState::Unconfirmed {
                 reason: UnconfirmedReason::Prepared,

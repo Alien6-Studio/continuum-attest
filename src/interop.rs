@@ -18,6 +18,7 @@
 //! separately, using only the recipient's independently configured anchors.
 //! The public build-type document defines the mapping and its limitations.
 
+use crate::utc::{Duration as UtcDuration, UtcTime};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -328,9 +329,7 @@ fn project_receipt(receipt: &Receipt, evidence: OriginalEvidence) -> Result<Stat
     let duration =
         i64::try_from(receipt.total_duration_secs).context("total_duration_secs out of range")?;
     let started = finished
-        .checked_sub_signed(
-            chrono::Duration::try_seconds(duration).context("total_duration_secs out of range")?,
-        )
+        .checked_sub(UtcDuration::seconds(duration))
         .context("derived start time is out of range")?;
 
     Ok(Statement {
@@ -358,8 +357,8 @@ fn project_receipt(receipt: &Receipt, evidence: OriginalEvidence) -> Result<Stat
     })
 }
 
-fn rfc3339(t: chrono::DateTime<chrono::Utc>) -> String {
-    t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+fn rfc3339(t: UtcTime) -> String {
+    t.to_rfc3339_secs()
 }
 
 /// DSSE Pre-Authentication Encoding (v1).
@@ -1059,7 +1058,7 @@ fn consistency_check(statement: &Statement) -> Check {
         ("startedOn", &predicate.run_details.metadata.started_on),
         ("finishedOn", &predicate.run_details.metadata.finished_on),
     ] {
-        if chrono::DateTime::parse_from_rfc3339(stamp).is_err() {
+        if UtcTime::parse_rfc3339(stamp).is_err() {
             problems.push(format!("{} is not an RFC 3339 timestamp", name));
         }
     }
@@ -1217,9 +1216,7 @@ fn signature_check(
     };
     {
         if entry.status == crate::keys::KeyStatus::Revoked {
-            let revoked_at = entry
-                .revoked_at
-                .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
+            let revoked_at = entry.revoked_at.unwrap_or(UtcTime::MIN);
             if !options.trust_statement_time {
                 return (
                     check(
@@ -1237,11 +1234,9 @@ fn signature_check(
                     None,
                 );
             }
-            let finished = chrono::DateTime::parse_from_rfc3339(
-                &statement.predicate.run_details.metadata.finished_on,
-            )
-            .map(|t| t.with_timezone(&chrono::Utc))
-            .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
+            let finished =
+                UtcTime::parse_rfc3339(&statement.predicate.run_details.metadata.finished_on)
+                    .unwrap_or(UtcTime::MAX);
             if finished > revoked_at {
                 return (
                     check(
@@ -1305,9 +1300,7 @@ mod tests {
                     capsule_hash: None,
                 },
             ],
-            timestamp: chrono::DateTime::parse_from_rfc3339("2026-08-27T10:00:30Z")
-                .expect("valid timestamp")
-                .with_timezone(&chrono::Utc),
+            timestamp: UtcTime::parse_rfc3339("2026-08-27T10:00:30Z").expect("valid timestamp"),
             total_duration_secs: 30,
             signature: None,
             signer_public_key: None,

@@ -1,6 +1,7 @@
 //! Signed execution context. No environment dump; wrapped commands carry
 //! their exact argument vector so recipients can recompute their identity.
 use crate::storage::{CiInfo, ExecutionProvenance, SourceInfo, StepProvenance};
+use crate::utc::UtcTime;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -86,7 +87,7 @@ pub fn collect(
     };
     ExecutionProvenance {
         invocation_id: (!deterministic).then(|| uuid::Uuid::new_v4().to_string()),
-        started_at: (!deterministic).then(chrono::Utc::now),
+        started_at: (!deterministic).then(UtcTime::now),
         pipeline_name,
         source,
         runner_os: std::env::consts::OS.into(),

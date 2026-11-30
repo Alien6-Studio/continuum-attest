@@ -39,7 +39,11 @@ fn a_real_token_yields_the_time_the_authority_stated() {
     // Cross-checked against `openssl ts -reply -text`, which reported
     // "Sep 16 13:37:32 2026 GMT" for this token.
     assert_eq!(
-        info.gen_time.format("%Y-%m-%d %H:%M:%S").to_string(),
+        format!(
+            "{} {}",
+            info.gen_time.format_date(),
+            info.gen_time.format_time()
+        ),
         "2026-09-16 13:37:32"
     );
 }
@@ -135,11 +139,11 @@ fn a_real_token_verifies_against_its_pinned_issuer() {
         .expect("the authority's signature checks out");
 
     assert_eq!(
-        verified
-            .info
-            .gen_time
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string(),
+        format!(
+            "{} {}",
+            verified.info.gen_time.format_date(),
+            verified.info.gen_time.format_time()
+        ),
         "2026-09-16 13:37:32"
     );
     assert!(

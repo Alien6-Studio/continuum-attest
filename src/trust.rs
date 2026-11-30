@@ -20,8 +20,8 @@
 
 use std::path::Path;
 
+use crate::utc::{Duration, UtcTime};
 use anyhow::{bail, Context, Result};
-use chrono::{DateTime, Duration, Utc};
 use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +55,7 @@ pub struct BundledKey {
     /// Present on every revoked key: a signature made before this moment
     /// can still be judged on its own merits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<UtcTime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,8 +63,8 @@ pub struct BundledKey {
 pub struct TrustBundle {
     pub schema_version: u32,
     pub issuer: Issuer,
-    pub issued_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub issued_at: UtcTime,
+    pub valid_until: UtcTime,
     /// Orders bundles from one issuer: a later bundle carries a larger
     /// value. It is the Unix time of `issued_at` in nanoseconds, so two
     /// bundles issued in the same second still order; recipients compare
@@ -174,7 +174,7 @@ pub fn produce(
         },
     };
 
-    let issued_at = Utc::now();
+    let issued_at = UtcTime::now();
     let mut bundle = TrustBundle {
         schema_version: BUNDLE_SCHEMA_VERSION,
         issuer,
@@ -182,7 +182,7 @@ pub fn produce(
         valid_until: issued_at + valid_for,
         sequence: u64::try_from(
             issued_at
-                .timestamp_nanos_opt()
+                .unix_nanos_checked()
                 .context("clock out of the range a sequence can hold")?,
         )
         .context("clock reads before 1970")?,
@@ -244,7 +244,7 @@ fn check(name: &'static str, passed: bool, detail: impl Into<String>) -> BundleC
 /// contents, keys that hold together, and a validity window that contains
 /// `now`. Every check runs; a reader sees all that is wrong, not the first
 /// thing.
-pub fn examine(bundle: &TrustBundle, now: DateTime<Utc>) -> Vec<BundleCheck> {
+pub fn examine(bundle: &TrustBundle, now: UtcTime) -> Vec<BundleCheck> {
     let mut checks = Vec::with_capacity(5);
 
     checks.push(if bundle.schema_version == BUNDLE_SCHEMA_VERSION {
@@ -489,8 +489,8 @@ pub struct BundleReport {
     pub bundle: String,
     pub verdict: &'static str,
     pub issuer: Issuer,
-    pub issued_at: DateTime<Utc>,
-    pub valid_until: DateTime<Utc>,
+    pub issued_at: UtcTime,
+    pub valid_until: UtcTime,
     pub sequence: u64,
     pub keys: Vec<BundledKey>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -498,7 +498,7 @@ pub struct BundleReport {
     pub checks: Vec<BundleCheck>,
 }
 
-pub fn report(path: &Path, bundle: &TrustBundle, now: DateTime<Utc>) -> BundleReport {
+pub fn report(path: &Path, bundle: &TrustBundle, now: UtcTime) -> BundleReport {
     let checks = examine(bundle, now);
     let verdict = if checks.iter().all(|c| c.passed) {
         "pass"
@@ -542,18 +542,18 @@ fn accepted_bundle(trust_dir: &Path, issuer: &str) -> Result<Option<TrustBundle>
 pub struct ImportReport {
     pub issuer: String,
     pub sequence: u64,
-    pub valid_until: Option<DateTime<Utc>>,
+    pub valid_until: Option<UtcTime>,
     /// Keys the store did not have: id, name, status as imported.
     pub added: Vec<(String, String, KeyStatus)>,
     /// Keys the store trusted and the bundle revokes: id, name, when.
-    pub revoked: Vec<(String, String, DateTime<Utc>)>,
+    pub revoked: Vec<(String, String, UtcTime)>,
     /// Keys the store had already revoked and the bundle lists as trusted.
     /// A bundle does not un-revoke: the local decision stands, and the
     /// recipient is told.
     pub kept_revoked: Vec<(String, String)>,
     /// Keys already revoked whose revocation the bundle dates earlier:
     /// id, name, the new, earlier moment.
-    pub revocation_moved_earlier: Vec<(String, String, DateTime<Utc>)>,
+    pub revocation_moved_earlier: Vec<(String, String, UtcTime)>,
     pub unchanged: usize,
     /// True when the bundle was already the accepted one; nothing was
     /// written.
@@ -593,7 +593,7 @@ pub fn import(
     workspace: &Path,
     bundle_path: &Path,
     expected_issuer: Option<&str>,
-    now: DateTime<Utc>,
+    now: UtcTime,
 ) -> Result<ImportReport> {
     let bundle = read(bundle_path)?;
     let failed: Vec<String> = examine(&bundle, now)
@@ -734,7 +734,7 @@ pub fn import(
                     report.revoked.push((
                         key.id.clone(),
                         entry.name.clone(),
-                        key.revoked_at.unwrap_or(DateTime::<Utc>::MIN_UTC),
+                        key.revoked_at.unwrap_or(UtcTime::MIN),
                     ));
                 }
                 (KeyStatus::Revoked, KeyStatus::Trusted) => {
@@ -757,7 +757,7 @@ pub fn import(
                     report.revocation_moved_earlier.push((
                         key.id.clone(),
                         entry.name.clone(),
-                        key.revoked_at.unwrap_or(DateTime::<Utc>::MIN_UTC),
+                        key.revoked_at.unwrap_or(UtcTime::MIN),
                     ));
                 }
                 _ => report.unchanged += 1,

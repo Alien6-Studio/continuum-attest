@@ -11,6 +11,7 @@
 //! Attestations are read with `docker buildx imagetools inspect` and
 //! parsed with serde — no jq dependency.
 
+use crate::utc::UtcTime;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Command;
@@ -671,7 +672,7 @@ pub fn write_verification_receipt(
         schema_version: Some(crate::storage::RECEIPT_SCHEMA_VERSION),
         pipeline_hash: input_hash,
         steps: vec![step],
-        timestamp: chrono::Utc::now(),
+        timestamp: UtcTime::now(),
         total_duration_secs: 0,
         signature: None,
         signer_public_key: None,
@@ -702,7 +703,7 @@ pub fn write_verification_receipt(
         .unwrap_or_else(|| workspace.join(".attest").join("receipts"));
     std::fs::create_dir_all(&receipts_dir)
         .with_context(|| format!("cannot create {}", receipts_dir.display()))?;
-    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let stamp = UtcTime::now().format_compact();
     crate::storage::write_receipt_unique(
         &receipts_dir,
         &stamp,

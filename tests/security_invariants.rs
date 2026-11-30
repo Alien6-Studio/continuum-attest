@@ -17,6 +17,7 @@
 //! Naming: `forging_<what>_is_refused`, so a reader scanning the list reads
 //! a catalogue of attacks rather than a catalogue of functions.
 
+use attest::utc::{Duration as UtcDuration, UtcTime};
 use std::path::PathBuf;
 
 use predicates::prelude::*;
@@ -404,7 +405,7 @@ fn forging_the_causal_graph_by_rewriting_parents_is_refused() {
         causal_parents: vec!["parent-a".to_string()],
         input_hash: "1".repeat(64),
         output_hash: "2".repeat(64),
-        timestamp: chrono::Utc::now(),
+        timestamp: UtcTime::now(),
         exit_code: 0,
         pipeline_hash: "3".repeat(64),
         environment_hash: "4".repeat(64),
@@ -443,7 +444,7 @@ fn forging_a_recorded_fact_inside_a_causal_event_is_refused() {
         causal_parents: Vec::new(),
         input_hash: "1".repeat(64),
         output_hash: "2".repeat(64),
-        timestamp: chrono::Utc::now(),
+        timestamp: UtcTime::now(),
         exit_code: 0,
         pipeline_hash: "3".repeat(64),
         environment_hash: "4".repeat(64),
@@ -800,7 +801,7 @@ fn the_signature_covers_the_causal_root_and_the_events() {
             stderr: String::new(),
             capsule_hash: None,
         }],
-        timestamp: chrono::Utc::now(),
+        timestamp: UtcTime::now(),
         total_duration_secs: 1,
         signature: None,
         signer_public_key: None,
@@ -986,7 +987,7 @@ fn forging_an_event_signature_and_deleting_its_key_is_refused() {
         causal_parents: Vec::new(),
         input_hash: "1".repeat(64),
         output_hash: "2".repeat(64),
-        timestamp: chrono::Utc::now(),
+        timestamp: UtcTime::now(),
         exit_code: 0,
         signer_public_key: None,
         signature: None,
@@ -2172,7 +2173,7 @@ fn forging_acceptance_with_a_revocation_dated_too_late_is_refused() {
         .assert()
         .success();
     let receipt = run_receipt_path(producer.path());
-    let signed_at: chrono::DateTime<chrono::Utc> = {
+    let signed_at: UtcTime = {
         let text = std::fs::read_to_string(&receipt).unwrap();
         let yaml: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
         yaml["timestamp"].as_str().unwrap().parse().unwrap()
@@ -2186,13 +2187,13 @@ fn forging_acceptance_with_a_revocation_dated_too_late_is_refused() {
         .assert()
         .success();
     let policy_path = producer.path().join(".attest/trust/trust.toml");
-    let set_revoked_at = |at: chrono::DateTime<chrono::Utc>| {
+    let set_revoked_at = |at: UtcTime| {
         let text = std::fs::read_to_string(&policy_path).unwrap();
         let dated: Vec<String> = text
             .lines()
             .map(|l| {
                 if l.starts_with("revoked_at = ") {
-                    format!("revoked_at = \"{}\"", at.to_rfc3339())
+                    format!("revoked_at = \"{}\"", at.to_rfc3339_plus00())
                 } else {
                     l.to_string()
                 }
@@ -2200,7 +2201,7 @@ fn forging_acceptance_with_a_revocation_dated_too_late_is_refused() {
             .collect();
         std::fs::write(&policy_path, dated.join("\n") + "\n").unwrap();
     };
-    set_revoked_at(signed_at + chrono::Duration::days(1));
+    set_revoked_at(signed_at + UtcDuration::days(1));
     let bundle = |file: &str| {
         let path = producer.path().join(file);
         attest()
@@ -2254,7 +2255,7 @@ fn forging_acceptance_with_a_revocation_dated_too_late_is_refused() {
 
     // The correction: the key was already compromised the day before the
     // signature. A newer bundle carries the earlier date.
-    set_revoked_at(signed_at - chrono::Duration::days(1));
+    set_revoked_at(signed_at - UtcDuration::days(1));
     let second = bundle("second.json");
     attest()
         .current_dir(recipient.path())
@@ -2283,13 +2284,9 @@ fn forging_acceptance_by_dating_an_unconditional_revocation_is_refused() {
     let receipt = run_receipt_path(producer.path());
     let bundle_path = producer.path().join("bundle.json");
     let export = || {
-        let bundle = attest::trust::produce(
-            producer.path(),
-            Some(&issuer),
-            chrono::Duration::days(30),
-            None,
-        )
-        .unwrap();
+        let bundle =
+            attest::trust::produce(producer.path(), Some(&issuer), UtcDuration::days(30), None)
+                .unwrap();
         attest::trust::write(&bundle, &bundle_path).unwrap();
     };
     export();

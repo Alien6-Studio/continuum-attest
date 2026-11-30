@@ -17,6 +17,7 @@ use anyhow::Result;
 use attest::core::AttestCore;
 use attest::pipeline::Pipeline;
 use attest::storage::{Receipt, Storage};
+use attest::utc::UtcTime;
 use std::env;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use tempfile::TempDir;
@@ -123,7 +124,7 @@ async fn test_verification_workflow() -> Result<()> {
         schema_version: Some(1),
         pipeline_hash: "test_hash_123".to_string(),
         steps: vec![],
-        timestamp: chrono::Utc::now(),
+        timestamp: UtcTime::now(),
         total_duration_secs: 42,
         signature: None,
         signer_public_key: None,

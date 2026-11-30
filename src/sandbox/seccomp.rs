@@ -4,6 +4,7 @@
 //! in containerized environments. It supports different security profiles based
 //! on operational modes and provides violation detection.
 
+use crate::utc::UtcTime;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -553,7 +554,7 @@ struct ContainerSyscallArg {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeccompViolation {
     /// Timestamp of violation
-    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub timestamp: UtcTime,
     /// Process ID that caused violation
     pub pid: u32,
     /// System call that was blocked

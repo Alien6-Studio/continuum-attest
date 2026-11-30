@@ -364,7 +364,7 @@ pub fn export_archive(
 
     let manifest = ArchiveManifest {
         format: ARCHIVE_FORMAT.to_string(),
-        created: receipt.timestamp.to_rfc3339(),
+        created: receipt.timestamp.to_rfc3339_plus00(),
         attest_version: receipt.attest_version.clone(),
         partial,
     };

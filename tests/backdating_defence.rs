@@ -22,12 +22,12 @@ use std::time::Duration;
 use attest::crypto::timestamp::{request_token, signature_imprint, DEFAULT_TSA_URL};
 use attest::keys::{KeyStore, TrustPolicy};
 use attest::storage::{receipt_signing_bytes, Receipt, StepResult};
+use attest::utc::UtcTime;
 use attest::verify::{verify_receipt_bytes, VerifyOptions};
 use attest::AttestKeypair;
-use chrono::{DateTime, TimeZone, Utc};
 
-fn at(y: i32, m: u32, d: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(y, m, d, 0, 0, 0).unwrap()
+fn at(y: i32, m: u8, d: u8) -> UtcTime {
+    UtcTime::from_ymd_hms(y, m, d, 0, 0, 0).unwrap()
 }
 
 #[test]

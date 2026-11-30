@@ -181,9 +181,7 @@ fn pipeline_workspace_with_receipt(dir: &Path) -> std::path::PathBuf {
             stderr: String::new(),
             capsule_hash: Some(capsule_hash),
         }],
-        timestamp: chrono::DateTime::parse_from_rfc3339("2026-08-27T10:00:00Z")
-            .expect("timestamp")
-            .with_timezone(&chrono::Utc),
+        timestamp: attest::utc::UtcTime::parse_rfc3339("2026-08-27T10:00:00Z").expect("timestamp"),
         total_duration_secs: 1,
         signature: None,
         signer_public_key: None,

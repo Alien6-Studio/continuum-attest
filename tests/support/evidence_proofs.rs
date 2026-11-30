@@ -4,6 +4,7 @@ use attest::crypto::sign::AttestKeypair;
 use attest::keys::KeyStore;
 use attest::storage::causal_ledger::{CausalEvent, CausalLedger};
 use attest::storage::{receipt_signing_bytes, Receipt};
+use attest::utc::UtcTime;
 
 pub(super) struct ProofRelease {
     pub release: Release,
@@ -30,7 +31,7 @@ impl ProofRelease {
             causal_parents: vec![],
             input_hash: receipt.steps[0].input_hash.clone(),
             output_hash: receipt.steps[0].output_hash.clone(),
-            timestamp: chrono::Utc::now(),
+            timestamp: UtcTime::now(),
             exit_code: 0,
             pipeline_hash: receipt.pipeline_hash.clone(),
             environment_hash: "b".repeat(64),

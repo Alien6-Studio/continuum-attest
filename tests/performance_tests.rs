@@ -3,7 +3,7 @@
 use attest::crypto::sign::AttestKeypair;
 use attest::pipeline::Pipeline;
 use attest::storage::{Receipt, StepResult, Storage};
-use chrono::Utc;
+use attest::utc::UtcTime;
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use std::fs;
 use std::io::Write;
@@ -336,7 +336,7 @@ fn create_test_receipt(name: &str, step_count: usize) -> Receipt {
         schema_version: Some(1),
         pipeline_hash: format!("{}_pipeline_hash", name),
         steps,
-        timestamp: Utc::now(),
+        timestamp: UtcTime::now(),
         total_duration_secs: step_count as u64 * 10,
         signature: Some(format!("signature_for_{}", name)),
         signer_public_key: Some(format!("public_key_for_{}", name)),

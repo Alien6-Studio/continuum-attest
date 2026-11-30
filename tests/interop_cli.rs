@@ -435,9 +435,7 @@ fn regenerate_fixtures() {
                 capsule_hash: None,
             },
         ],
-        timestamp: chrono::DateTime::parse_from_rfc3339("2026-08-27T12:00:59Z")
-            .expect("timestamp")
-            .with_timezone(&chrono::Utc),
+        timestamp: attest::utc::UtcTime::parse_rfc3339("2026-08-27T12:00:59Z").expect("timestamp"),
         total_duration_secs: 59,
         signature: None,
         signer_public_key: None,

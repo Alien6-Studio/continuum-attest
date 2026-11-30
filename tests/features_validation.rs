@@ -16,6 +16,7 @@
 
 use anyhow::Result;
 use attest::core::AttestCore;
+use attest::utc::UtcTime;
 use std::env;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use tempfile::TempDir;
@@ -81,8 +82,6 @@ async fn test_storage_functionality() -> Result<()> {
 
     // Test storage functionality that should always work
     use attest::storage::{Receipt, StepResult, Storage};
-    use chrono::Utc;
-
     let storage = Storage::new(_temp_dir.path())?;
     storage.init().await?;
 
@@ -101,7 +100,7 @@ async fn test_storage_functionality() -> Result<()> {
             stderr: "".to_string(),
             capsule_hash: None,
         }],
-        timestamp: Utc::now(),
+        timestamp: UtcTime::now(),
         total_duration_secs: 1,
         signature: None,
         signer_public_key: None,
