@@ -41,8 +41,10 @@ fast as we can, regardless of the 90 days.
 
 ## Supported versions
 
-Until 1.0, only the latest released version receives security fixes. After 1.0
-this section will state a support window.
+The latest released minor version of the current major line receives security
+fixes. The previous major line receives them for six months after the next
+major release. Support windows, platforms and notice are in
+`docs/support.md`.
 
 ## In scope
 

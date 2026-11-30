@@ -1,0 +1,54 @@
+{
+  "environment": {
+    "arch": "arm64",
+    "cpu": "Apple M4 Max",
+    "cpus": 16,
+    "os": "Darwin",
+    "repeats": 5,
+    "tool": "attest 0.4.0"
+  },
+  "results": {
+    "one-large-file-256mib/verify": {
+      "bytes_per_file": 268435456,
+      "cache": "warm",
+      "files": 1,
+      "peak_bytes": 9175040,
+      "seconds": 0.006
+    },
+    "one-large-file-256mib/verify-recompute": {
+      "bytes_per_file": 268435456,
+      "cache": "warm",
+      "files": 1,
+      "peak_bytes": 9519104,
+      "seconds": 0.1438
+    },
+    "small-files-1k/verify": {
+      "bytes_per_file": 4096,
+      "cache": "warm",
+      "files": 1000,
+      "peak_bytes": 9175040,
+      "seconds": 0.0064
+    },
+    "small-files-1k/verify-recompute": {
+      "bytes_per_file": 4096,
+      "cache": "warm",
+      "files": 1000,
+      "peak_bytes": 10125312,
+      "seconds": 0.0244
+    },
+    "small-files-20k/verify": {
+      "bytes_per_file": 1024,
+      "cache": "warm",
+      "files": 20000,
+      "peak_bytes": 9158656,
+      "seconds": 0.0056
+    },
+    "small-files-20k/verify-recompute": {
+      "bytes_per_file": 1024,
+      "cache": "warm",
+      "files": 20000,
+      "peak_bytes": 23003136,
+      "seconds": 0.4333
+    }
+  }
+}
