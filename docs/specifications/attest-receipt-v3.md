@@ -49,7 +49,7 @@ reformatting a stored receipt does not invalidate its signature.
 | `reproducibility` | object, optional | Result of a double-build check: `verified`, `runs`, `method`. Absent means not checked. |
 | `provenance` | object, optional | Execution provenance, section 3.2. |
 | `timestamp_token` | string, optional | RFC 3161 token, base64 DER, section 5. Outside the signed bytes. |
-| `isolation` | object, optional | Which isolation controls were in force, control by control. Absent says nothing about isolation. Its fields are those of `IsolationReport` in `src/sandbox`; this version of the specification does not enumerate them. |
+| `isolation` | object, optional | Which isolation controls were in force, control by control. Absent says nothing about isolation. Fields in section 3.3. |
 
 An optional field that is absent MUST be omitted when the receipt is written,
 not written as null, so that receipts written before the field existed keep
@@ -78,6 +78,27 @@ lowercase hex, of the capsule manifest's canonical serialization
 Its absence MUST NOT be read as native or as wrapped. A wrapped command keeps
 argument boundaries so that a verifier can recompute its identity without the
 producer's pipeline file.
+
+### 3.3 Isolation report
+
+`isolation` records `mode`, `platform`, `controls` and, when any step ran in
+a capsule, `capsule_steps`.
+
+- `mode` is `none`, `process`, `container` or `strict-container`.
+- `platform` is the OS the controls were applied on.
+- `controls` lists one entry per control, each with `name`, `status` and
+  `detail`. A name is one of `network`, `filesystem`, `capabilities`,
+  `environment`, `memory`, `open-files`, `cpu`, `timeout`. `status` is
+  `enforced`, `not-enforced` (the control exists but was not applied) or
+  `not-available` (the platform cannot apply it); no other value is read,
+  and an unknown one is refused. `detail` says what enforced the control, or
+  why nothing did.
+- `capsule_steps` names the steps that ran in a capsule. For those steps the
+  capsule's own controls apply (no network, read-only root, declared
+  environment only), not the rows in `controls`. Omitted when empty.
+
+The name of a mode is not a guarantee; each row is. A verifier reports the
+rows and does not infer a control from the mode.
 
 ## 4. The signed bytes
 
