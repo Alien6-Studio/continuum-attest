@@ -168,7 +168,7 @@ fn pipeline_workspace_with_receipt(dir: &Path) -> std::path::PathBuf {
     let output_hash = attest::hashing::hash_outputs(dir, "build", &[]).expect("output hash");
 
     let receipt = Receipt {
-        schema_version: Some(1),
+        schema_version: Some(attest::storage::RECEIPT_SCHEMA_VERSION),
         pipeline_hash,
         steps: vec![StepResult {
             name: "build".to_string(),

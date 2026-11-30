@@ -411,17 +411,27 @@ pub fn verify_receipt_bytes(
     //    Checked on the raw YAML before the strict parse: a future-version
     //    receipt would otherwise fail with an opaque unknown-field error
     //    instead of telling the user to upgrade.
-    if let Some(v) = value.get("schema_version").and_then(|v| v.as_u64()) {
-        if v > crate::storage::RECEIPT_SCHEMA_VERSION as u64 {
-            checks.push(check(
-                "schema",
-                CheckStatus::Fail,
-                format!(
-                    "receipt schema_version {} is newer than the latest supported version ({}); upgrade attest to verify this receipt",
-                    v,
-                    crate::storage::RECEIPT_SCHEMA_VERSION
-                ),
-            ));
+    let current = u64::from(crate::storage::RECEIPT_SCHEMA_VERSION);
+    let refusal = match value.get("schema_version").and_then(|v| v.as_u64()) {
+        Some(v) if v > current => Some(format!(
+            "receipt schema_version {} is newer than the latest supported version ({}); upgrade attest to verify this receipt",
+            v, current
+        )),
+        // Versions 1 and 2 were never released, and a receipt that does not
+        // name its version cannot be read by the rules of any version.
+        Some(v) if v < current => Some(format!(
+            "receipt schema_version {} is not a released version; this reader reads {}",
+            v, current
+        )),
+        None => Some(format!(
+            "receipt has no integer schema_version; this reader reads {}",
+            current
+        )),
+        _ => None,
+    };
+    {
+        if let Some(message) = refusal {
+            checks.push(check("schema", CheckStatus::Fail, message));
             for name in ["consistency", "signature", "timestamp", "recompute"] {
                 checks.push(check(name, CheckStatus::Skipped, "schema check failed"));
             }
