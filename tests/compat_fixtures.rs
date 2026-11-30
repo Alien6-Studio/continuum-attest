@@ -32,7 +32,7 @@ fn fixture(release: &str, file: &str) -> PathBuf {
 }
 
 /// Inside the month every bundle here is valid for.
-fn clock() -> chrono::DateTime<chrono::Utc> {
+fn clock() -> attest::utc::UtcTime {
     "2026-12-10T00:00:00Z".parse().unwrap()
 }
 
