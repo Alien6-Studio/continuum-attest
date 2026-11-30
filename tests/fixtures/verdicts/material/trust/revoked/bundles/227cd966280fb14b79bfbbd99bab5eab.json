@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "issuer": {
+    "key_id": "227cd966280fb14b79bfbbd99bab5eab",
+    "public_key": "58c28222f70edede8464d44e9d1ed9442df7372948261e001887230825ff48a1"
+  },
+  "issued_at": "2026-11-30T08:05:47.365157Z",
+  "valid_until": "2026-12-30T08:05:47.365157Z",
+  "sequence": 1796025947365157000,
+  "keys": [
+    {
+      "id": "227cd966280fb14b79bfbbd99bab5eab",
+      "name": "release",
+      "public_key": "58c28222f70edede8464d44e9d1ed9442df7372948261e001887230825ff48a1",
+      "status": "trusted"
+    },
+    {
+      "id": "d5f63d844b47a7b149bab8333f9d0900",
+      "name": "builder",
+      "public_key": "d120947887b152e6afdaec40440bacbf736461b332e4428c4e3ec9b07d5ce109",
+      "status": "revoked",
+      "revoked_at": "2026-11-30T08:05:47.354149Z"
+    }
+  ],
+  "signature": "3600abe24ff5cfe85730105e2f5e9d94770da168c5856a766f32e1830795e1f0f7bf8c5b1f2ce2c3a1db9ba080c450e9b9c4a3ad26024d0acef9963893b3f002"
+}

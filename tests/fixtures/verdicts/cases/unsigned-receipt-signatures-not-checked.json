@@ -1,0 +1,46 @@
+{
+  "description": "With signature checking disabled and nothing required, an unsigned receipt passes on schema and consistency alone; the signature check is reported as skipped.",
+  "evidence": {
+    "receipt": "material/receipts/unsigned.yaml",
+    "workspace": null,
+    "artifacts": []
+  },
+  "trust_anchors": "material/trust/current",
+  "retained_state": [
+    "bundles/227cd966280fb14b79bfbbd99bab5eab.json"
+  ],
+  "policy": [],
+  "clock": "2026-12-10T00:00:00Z",
+  "options": {
+    "check_signatures": false,
+    "recompute": false,
+    "trust_receipt_timestamp": false
+  },
+  "expected": {
+    "verdict": "pass",
+    "checks": [
+      {
+        "name": "schema",
+        "status": "pass"
+      },
+      {
+        "name": "consistency",
+        "status": "pass"
+      },
+      {
+        "name": "signature",
+        "status": "skipped"
+      },
+      {
+        "name": "timestamp",
+        "status": "skipped"
+      },
+      {
+        "name": "recompute",
+        "status": "skipped"
+      }
+    ],
+    "trust_material": "none",
+    "unmet": []
+  }
+}

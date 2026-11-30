@@ -1,0 +1,53 @@
+{
+  "description": "The pipeline, inputs and outputs recomputed from the workspace match what the receipt records; a policy requiring a signature and recomputation is met.",
+  "evidence": {
+    "receipt": "material/receipts/signed.yaml",
+    "workspace": "material/workspace",
+    "artifacts": [
+      "attest.yaml",
+      "in.txt",
+      "out.txt"
+    ]
+  },
+  "trust_anchors": "material/trust/current",
+  "retained_state": [
+    "bundles/227cd966280fb14b79bfbbd99bab5eab.json"
+  ],
+  "policy": [
+    "signature",
+    "recompute"
+  ],
+  "clock": "2026-12-10T00:00:00Z",
+  "options": {
+    "check_signatures": true,
+    "recompute": true,
+    "trust_receipt_timestamp": false
+  },
+  "expected": {
+    "verdict": "pass",
+    "checks": [
+      {
+        "name": "schema",
+        "status": "pass"
+      },
+      {
+        "name": "consistency",
+        "status": "pass"
+      },
+      {
+        "name": "signature",
+        "status": "pass"
+      },
+      {
+        "name": "timestamp",
+        "status": "skipped"
+      },
+      {
+        "name": "recompute",
+        "status": "pass"
+      }
+    ],
+    "trust_material": "current",
+    "unmet": []
+  }
+}
