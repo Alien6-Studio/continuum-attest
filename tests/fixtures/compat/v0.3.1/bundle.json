@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "issuer": {
+    "key_id": "b38de578b9b279bff975254e58f0b3d9",
+    "public_key": "75bda5a5bcb3412237300c054289fc969016c17d2e06494f4b049244ee127ac5"
+  },
+  "issued_at": "2026-11-30T10:43:18.038259Z",
+  "valid_until": "2026-12-30T10:43:18.038259Z",
+  "sequence": 1796035398038259000,
+  "keys": [
+    {
+      "id": "b38de578b9b279bff975254e58f0b3d9",
+      "name": "builder",
+      "public_key": "75bda5a5bcb3412237300c054289fc969016c17d2e06494f4b049244ee127ac5",
+      "status": "trusted"
+    }
+  ],
+  "signature": "5a6cd9f61f6c6f8d65990b5f5d2bdc5f7bd1911dd6cbf4dfd46ada634c5f58b0e34e5303b317b836c9f49d753c73ed7f0e8d77b6029f6e1c7c0e30c7ca1f5706"
+}
