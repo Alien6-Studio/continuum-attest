@@ -3,7 +3,10 @@
 //! tampered-DSSE rejection.
 //!
 //! Fixtures live under `tests/fixtures/interop/` and are regenerated with
-//! `cargo test --test interop_cli regenerate_fixtures -- --ignored`.
+//! `ATTEST_REGENERATE_FIXTURES=interop cargo test --test interop_cli
+//! regenerate_fixtures -- --ignored`. A regenerator replaces committed
+//! evidence, so it refuses to run without that variable; see
+//! `tests/fixtures/README.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -366,12 +369,29 @@ fn import_fails_for_untrusted_key() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("not in the trust store"));
 }
 
+/// A regenerator replaces files that state what attest must keep reading.
+/// `--ignored` alone is not a decision to do that, so it also takes the
+/// name of what is being replaced, and says what that does.
+fn confirm_regeneration(what: &str) {
+    assert_eq!(
+        std::env::var("ATTEST_REGENERATE_FIXTURES").as_deref(),
+        Ok("interop"),
+        "this replaces {what}. Those files are committed evidence, not build \
+         output: a new key and a new signature change every byte, and \
+         anything that verified the old ones is no longer being tested. Do it \
+         only when the format or the fixture itself is meant to change, then \
+         update tests/fixtures/CHECKSUMS in the same commit so the change is \
+         visible in review. To proceed, set ATTEST_REGENERATE_FIXTURES=interop."
+    );
+}
+
 /// Regenerate the committed fixtures (key, signed receipt, golden
 /// envelope). Run manually; never in CI.
 #[test]
-#[ignore]
+#[ignore = "replaces the committed interop key, receipt and golden envelope"]
 fn regenerate_fixtures() {
     use attest::storage::{receipt_signing_bytes, Receipt, StepResult};
+    confirm_regeneration("tests/fixtures/interop/{fixture.seed.hex,receipt.yaml,golden.dsse.json}");
 
     // Only the raw 32-byte seed is committed: it carries no PEM framing,
     // so secret scanners never see key-shaped material in the repository.
@@ -503,6 +523,7 @@ fn projection_preserves_exact_original_and_distinct_signers() {
 #[test]
 #[ignore = "regenerates the public normative example, never needed for verification"]
 fn regenerate_normative_projection_example() {
+    confirm_regeneration("docs/specifications/attest-pipeline-v2.example.json");
     let fixture = Fixture::new();
     let statement = payload(&fixture.export().unwrap());
     let output = Path::new(env!("CARGO_MANIFEST_DIR"))
