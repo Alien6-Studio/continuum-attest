@@ -302,9 +302,10 @@ to ask you to trust an unattested download.
 
 ## Status
 
-The latest stable release is 0.4.0 (Glass Ocean). The
-[Distant Bloom release candidate](docs/releases/1.0.0-rc.1.md) puts the 1.0
-verification contract up for review.
+See [GitHub Releases](https://github.com/Alien6-Studio/continuum-attest/releases)
+for published versions and downloads. [Distant Bloom 1.0.0](docs/releases/1.0.0.md)
+defines the verification contract first proposed in
+[1.0.0-rc.1](docs/releases/1.0.0-rc.1.md).
 
 Existing GitHub and GitLab jobs can wrap their build command, sign its receipt,
 and publish a release evidence archive. The recipient can check artifact bytes
@@ -315,7 +316,7 @@ path requires Cosign 3 and a separately provisioned Sigstore trusted root.
 See the [producer and recipient guide](docs/ci-adoption.md) for both CI systems,
 policy examples and rejection scenarios.
 
-Receipt schema 3 keeps its signing encoding. The release candidate notes
+Receipt schema 3 keeps its signing encoding. The Distant Bloom notes
 describe the tighter parsing rules. Wrapped receipts record their execution
 mode and canonical command arguments for independent recomputation.
 Local key signing,

@@ -18,6 +18,47 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verification-performance:
+    name: Verification performance
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build the candidate and verify the RC1 reference
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin attest
+          reference="$RUNNER_TEMP/attest-performance-reference"
+          mkdir -p "$reference"
+          curl --proto '=https' --tlsv1.2 -fsSLo "$reference/reference.tar.gz" \
+            https://github.com/Alien6-Studio/continuum-attest/releases/download/v1.0.0-rc.1/attest-v1.0.0-rc.1-linux-x86_64.tar.gz
+          printf '%s  %s\n' \
+            3f42fcf8e37807d4155acec9eec51fc28b0d83a486b028c32bdc463799a36f73 \
+            "$reference/reference.tar.gz" | sha256sum --check -
+          tar -xzf "$reference/reference.tar.gz" -C "$reference" -- attest
+      - name: Compare both verifiers on the same runner
+        run: |
+          set -euo pipefail
+          python3 tools/perf-baseline.py \
+            --attest "$RUNNER_TEMP/attest-performance-reference/attest" \
+            --write "$RUNNER_TEMP/attest-performance.json"
+          python3 tools/perf-baseline.py --attest target/release/attest \
+            --compare "$RUNNER_TEMP/attest-performance.json" | tee "$RUNNER_TEMP/attest-performance-comparison.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: verification-performance
+          path: |
+            ${{ runner.temp }}/attest-performance.json
+            ${{ runner.temp }}/attest-performance-comparison.txt
+          retention-days: 14
+
   offline-publication:
     name: Tessera publication and offline recipient
     runs-on: ubuntu-latest
