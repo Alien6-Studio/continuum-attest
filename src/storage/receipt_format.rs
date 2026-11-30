@@ -130,7 +130,7 @@ pub struct ExecutionProvenance {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
 pub enum ExecutionDescriptor {
-    Native,
+    Native {},
     Wrapped { command: Vec<String> },
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

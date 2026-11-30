@@ -21,7 +21,7 @@
 use std::path::Path;
 
 use crate::utc::{Duration, UtcTime};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
@@ -219,8 +219,24 @@ pub fn read(path: &Path) -> Result<TrustBundle> {
         );
     }
     let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    serde_json::from_slice(&bytes)
-        .with_context(|| format!("{} is not a trust bundle", path.display()))
+    serde_json::from_slice(&bytes).map_err(|parse_error| {
+        // A later schema may add fields this reader parses strictly. Say
+        // that it is a newer format, not that the file is damaged.
+        let declared = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("schema_version").and_then(serde_json::Value::as_u64));
+        match declared {
+            Some(version) if version != u64::from(BUNDLE_SCHEMA_VERSION) => anyhow!(
+                "{} declares trust bundle schema {}; this version reads schema {}. \
+                 Upgrade attest to read it",
+                path.display(),
+                version,
+                BUNDLE_SCHEMA_VERSION
+            ),
+            _ => anyhow::Error::new(parse_error)
+                .context(format!("{} is not a trust bundle", path.display())),
+        }
+    })
 }
 
 /// One thing `examine` established, or failed to.

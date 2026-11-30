@@ -865,7 +865,7 @@ fn signature_check(
                     );
                 }
             };
-            if signed_at > revoked_at {
+            if signed_at >= revoked_at {
                 (
                     check(
                         "signature",
@@ -988,7 +988,7 @@ fn recompute_check(receipt: &Receipt, workspace: &Path) -> Check {
         Some(crate::storage::ExecutionDescriptor::Wrapped { command }) => {
             return wrapped_recompute_check(receipt, workspace, command);
         }
-        Some(crate::storage::ExecutionDescriptor::Native) => {
+        Some(crate::storage::ExecutionDescriptor::Native {}) => {
             return native_recompute_check(receipt, workspace);
         }
         None => {}

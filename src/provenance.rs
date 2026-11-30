@@ -95,7 +95,7 @@ pub fn collect(
         ci,
         steps: vec![],
         artifacts: vec![],
-        execution: Some(crate::storage::ExecutionDescriptor::Native),
+        execution: Some(crate::storage::ExecutionDescriptor::Native {}),
     }
 }
 pub fn step(

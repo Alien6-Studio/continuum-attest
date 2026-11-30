@@ -169,6 +169,7 @@ fn collect_entries(
 
     for path in declared {
         let abs = workspace.join(path);
+        reject_symlinked_parents(&workspace, path)?;
         let meta = match std::fs::symlink_metadata(&abs) {
             Ok(meta) => meta,
             Err(_) => {
@@ -214,6 +215,30 @@ fn collect_entries(
     Ok(entries)
 }
 
+/// A declared path is looked up by the operating system, which resolves a
+/// symlinked parent directory without being asked. Only the last component
+/// may be a link (it is recorded as one); every directory above it must be a
+/// real directory, so a path never reaches bytes outside what it names.
+fn reject_symlinked_parents(workspace: &Path, declared: &Path) -> Result<(), HashingError> {
+    let mut current = workspace.to_path_buf();
+    let mut components = declared.components().peekable();
+    while let Some(component) = components.next() {
+        if components.peek().is_none() {
+            break;
+        }
+        current.push(component);
+        if let Ok(meta) = std::fs::symlink_metadata(&current) {
+            if meta.file_type().is_symlink() {
+                return Err(HashingError::InvalidPath {
+                    path: current,
+                    reason: "a parent directory of a declared path is a symlink".to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn add_entry(
     workspace: &Path,
     abs: &Path,
@@ -226,7 +251,17 @@ fn add_entry(
         source,
     })?;
 
-    let line = if meta.file_type().is_symlink() {
+    let file_type = meta.file_type();
+    if !file_type.is_symlink() && !file_type.is_file() {
+        // A FIFO blocks the open forever and a device or socket has no
+        // content to attest. Refuse before opening anything.
+        return Err(HashingError::InvalidPath {
+            path: abs.to_path_buf(),
+            reason: "not a regular file, directory or symlink".to_string(),
+        });
+    }
+
+    let line = if file_type.is_symlink() {
         let target = std::fs::read_link(abs).map_err(|source| HashingError::Io {
             path: abs.to_path_buf(),
             source,
@@ -496,6 +531,67 @@ mod tests {
         std::os::unix::fs::symlink("../../etc/passwd", t.path().join("evil")).unwrap();
         let err = hash_inputs(t.path(), "s", "cmd", &paths(&["evil"])).unwrap_err();
         assert!(matches!(err, HashingError::SymlinkEscape { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_parent_directory_is_refused() {
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), "app.bin", "host bytes");
+        let t = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), t.path().join("out")).unwrap();
+
+        let err = hash_outputs(t.path(), "s", &paths(&["out/app.bin"])).unwrap_err();
+        assert!(matches!(err, HashingError::InvalidPath { .. }), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_directory_inside_a_declared_directory_is_not_entered() {
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), "secret", "host bytes");
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "dir/a", "x");
+        std::os::unix::fs::symlink(outside.path(), t.path().join("dir/link")).unwrap();
+
+        // The link is judged as a link (its target is outside), never walked.
+        let err = hash_inputs(t.path(), "s", "cmd", &paths(&["dir"])).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                HashingError::SymlinkEscape { .. } | HashingError::SymlinkUndeclared { .. }
+            ),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_instead_of_blocking() {
+        use std::os::unix::ffi::OsStrExt;
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "dir/a", "x");
+        let fifo =
+            std::ffi::CString::new(t.path().join("dir/pipe").as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+
+        // Declared on its own, and met while walking a directory. A hang is
+        // the failure being tested, so run off-thread and bound the wait.
+        for declared in ["dir/pipe", "dir"] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let root = t.path().to_path_buf();
+            let declared = declared.to_string();
+            std::thread::spawn(move || {
+                let _ = tx.send(hash_inputs(&root, "s", "cmd", &[PathBuf::from(declared)]));
+            });
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("hashing blocked on a FIFO");
+            assert!(
+                matches!(result, Err(HashingError::InvalidPath { .. })),
+                "{result:?}"
+            );
+        }
     }
 
     #[test]
