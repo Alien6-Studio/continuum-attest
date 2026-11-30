@@ -909,6 +909,36 @@ enum KeyTrust {
 /// signing key `.attest/keys/public.key` so a repository can verify its own
 /// receipts without a trust store.
 fn key_trust_status(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyTrust> {
+    let status = key_trust_in_store(opts, public_key_hex)?;
+    let store = opts
+        .trust_store
+        .clone()
+        .unwrap_or_else(|| opts.workspace.join(".attest").join("trust"));
+    if !store.is_dir() || matches!(status, KeyTrust::Unknown) {
+        return Ok(status);
+    }
+    // A bundle this store accepted is evidence of a revocation that
+    // `trust.toml` may have lost (edited, restored from a backup). The
+    // revocation wins; of two dates the earlier one wins, as on import.
+    let mut earliest = match status {
+        KeyTrust::Revoked(at) => Some(at),
+        _ => None,
+    };
+    for bundle in crate::trust::accepted_bundles(&store)? {
+        for key in bundle.keys.iter().filter(|k| {
+            k.public_key == public_key_hex && k.status == crate::keys::KeyStatus::Revoked
+        }) {
+            let at = key.revoked_at.unwrap_or(UtcTime::MIN);
+            earliest = Some(earliest.map_or(at, |known| known.min(at)));
+        }
+    }
+    Ok(match earliest {
+        Some(at) => KeyTrust::Revoked(at),
+        None => status,
+    })
+}
+
+fn key_trust_in_store(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyTrust> {
     let store = opts
         .trust_store
         .clone()

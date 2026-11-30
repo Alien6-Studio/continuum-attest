@@ -2266,6 +2266,81 @@ fn forging_acceptance_with_a_revocation_dated_too_late_is_refused() {
     verify(1);
 }
 
+/// `trust.toml` can lose a revocation (edited by hand, restored from a
+/// backup). A bundle the store accepted still records it, and it wins.
+#[test]
+fn a_revocation_kept_in_an_accepted_bundle_survives_a_rolled_back_policy() {
+    use attest::keys::{KeyStatus, KeyStore, TrustPolicy};
+    let producer = workspace(ONE_STEP);
+    std::fs::write(producer.path().join("in.txt"), "source\n").unwrap();
+    let store = KeyStore::new(producer.path());
+    let issuer = store.generate("authority").unwrap();
+    let signer = store.generate("builder").unwrap();
+    attest()
+        .current_dir(producer.path())
+        .args(["run", "--sign", "--key", &signer])
+        .assert()
+        .success();
+    let receipt = run_receipt_path(producer.path());
+    let bundle_path = producer.path().join("bundle.json");
+    let export_and_import = |recipient: &std::path::Path| {
+        let bundle =
+            attest::trust::produce(producer.path(), Some(&issuer), UtcDuration::days(30), None)
+                .unwrap();
+        attest::trust::write(&bundle, &bundle_path).unwrap();
+        attest()
+            .current_dir(recipient)
+            .args([
+                "trust",
+                "import",
+                bundle_path.to_str().unwrap(),
+                "--issuer",
+                &issuer,
+            ])
+            .assert()
+            .success();
+    };
+    let recipient = tempfile::tempdir().unwrap();
+    export_and_import(recipient.path());
+
+    // The issuer revokes the signer from before the receipt was made.
+    store.revoke(&signer).unwrap();
+    let mut producer_policy = TrustPolicy::load(&store.trust_dir()).unwrap();
+    producer_policy
+        .keys
+        .iter_mut()
+        .find(|k| k.id == signer)
+        .unwrap()
+        .revoked_at = Some(UtcTime::now() - UtcDuration::days(1));
+    producer_policy.save(&store.trust_dir()).unwrap();
+    export_and_import(recipient.path());
+
+    let verify = |code: i32| {
+        attest()
+            .current_dir(recipient.path())
+            .args([
+                "verify",
+                receipt.to_str().unwrap(),
+                "--trust-receipt-timestamp",
+                "--require",
+                "signature,trust",
+            ])
+            .assert()
+            .code(code);
+    };
+    verify(1);
+
+    // The recipient's policy is rolled back to "trusted". The accepted
+    // bundle still says revoked.
+    let local = KeyStore::new(recipient.path());
+    let mut policy = TrustPolicy::load(&local.trust_dir()).unwrap();
+    let entry = policy.keys.iter_mut().find(|k| k.id == signer).unwrap();
+    entry.status = KeyStatus::Trusted;
+    entry.revoked_at = None;
+    policy.save(&local.trust_dir()).unwrap();
+    verify(1);
+}
+
 /// A local revocation without a date rejects every signature. An issuer
 /// cannot reopen a signing window by supplying a date in a later bundle.
 #[test]
