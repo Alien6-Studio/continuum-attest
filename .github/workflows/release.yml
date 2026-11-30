@@ -556,3 +556,5 @@ jobs:
           # does, not how it was assembled.
           generate_release_notes: false
           body_path: release-notes.md
+          # A tag with a pre-release suffix (1.0.0-rc.1) is not the latest release.
+          prerelease: ${{ contains(github.ref_name, '-') }}

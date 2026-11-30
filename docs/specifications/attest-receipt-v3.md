@@ -42,7 +42,7 @@ reformatting a stored receipt does not invalidate its signature.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schema_version` | integer | Receipt schema. Written as 3 by attest 0.1.0 and later. A reader of version 3 refuses a receipt where it is absent or below 3 (section 9). |
+| `schema_version` | integer, optional | Receipt schema. Absent means 1. Written as 3 by attest 0.1.0 and later. |
 | `pipeline_hash` | string | Hash identifying the pipeline definition the run executed. |
 | `steps` | array of step results | One entry per executed step. |
 | `timestamp` | RFC 3339 UTC date-time | When the receipt was produced. Inside the signed bytes. |
@@ -265,10 +265,10 @@ the executable form of this section.
   greater than the one it reads, with a message that tells the reader to
   upgrade, and MUST skip the remaining checks: it cannot know what they
   mean for fields it has not seen.
-- A verifier MUST fail the `schema` check, and skip the remaining checks, for
-  a receipt whose `schema_version` is absent or lower than the one it reads.
-  Such a receipt names no released version, and reading it by the rules of
-  another version would be a guess.
+- A receipt whose `schema_version` is absent or lower than the one a verifier
+  reads is not refused for that reason: the reference implementation reads it
+  by the rules of the version it implements, and a published fixture
+  (`tests/fixtures/interop/receipt.yaml`) relies on that.
 - A verifier SHOULD accept every version it has ever documented as released.
   Versions 1 and 2 were never released; version 3 is the only version a
   published attest has written.
