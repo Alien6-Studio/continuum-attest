@@ -1,0 +1,44 @@
+{
+  "description": "A valid signature by a key the trust store does not hold fails the signature check; no trust material is attributed to an unaccepted signer.",
+  "evidence": {
+    "receipt": "material/receipts/signed.yaml",
+    "workspace": null,
+    "artifacts": []
+  },
+  "trust_anchors": "material/trust/none",
+  "retained_state": [],
+  "policy": [],
+  "clock": "2026-12-10T00:00:00Z",
+  "options": {
+    "check_signatures": true,
+    "recompute": false,
+    "trust_receipt_timestamp": false
+  },
+  "expected": {
+    "verdict": "fail",
+    "checks": [
+      {
+        "name": "schema",
+        "status": "pass"
+      },
+      {
+        "name": "consistency",
+        "status": "pass"
+      },
+      {
+        "name": "signature",
+        "status": "fail"
+      },
+      {
+        "name": "timestamp",
+        "status": "skipped"
+      },
+      {
+        "name": "recompute",
+        "status": "skipped"
+      }
+    ],
+    "trust_material": "none",
+    "unmet": []
+  }
+}

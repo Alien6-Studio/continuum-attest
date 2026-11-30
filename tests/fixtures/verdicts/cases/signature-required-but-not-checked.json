@@ -1,0 +1,50 @@
+{
+  "description": "A skipped check never satisfies a requirement: a correctly signed receipt fails a policy requiring a signature when signature checking is disabled.",
+  "evidence": {
+    "receipt": "material/receipts/signed.yaml",
+    "workspace": null,
+    "artifacts": []
+  },
+  "trust_anchors": "material/trust/current",
+  "retained_state": [
+    "bundles/227cd966280fb14b79bfbbd99bab5eab.json"
+  ],
+  "policy": [
+    "signature"
+  ],
+  "clock": "2026-12-10T00:00:00Z",
+  "options": {
+    "check_signatures": false,
+    "recompute": false,
+    "trust_receipt_timestamp": false
+  },
+  "expected": {
+    "verdict": "fail",
+    "checks": [
+      {
+        "name": "schema",
+        "status": "pass"
+      },
+      {
+        "name": "consistency",
+        "status": "pass"
+      },
+      {
+        "name": "signature",
+        "status": "skipped"
+      },
+      {
+        "name": "timestamp",
+        "status": "skipped"
+      },
+      {
+        "name": "recompute",
+        "status": "skipped"
+      }
+    ],
+    "trust_material": "none",
+    "unmet": [
+      "signature"
+    ]
+  }
+}

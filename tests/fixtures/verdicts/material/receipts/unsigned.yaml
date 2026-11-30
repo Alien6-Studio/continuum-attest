@@ -1,0 +1,69 @@
+schema_version: 3
+pipeline_hash: 2bb9f90d223b66336948e8d9b9ec4003edecf43879ab5bc7ee1b8654c0c5c7e0
+steps:
+- name: build
+  input_hash: bbf54882180c9b893de80e1a04a7f71f1e4b92fd84da7f24c1cc47bf03d898a5
+  output_hash: 027a166edd905f7c1adc90cfe959783fefdd7fec587b4d363663a7971eb3175f
+  duration_secs: 0
+  exit_code: 0
+  cache_hit: true
+  stdout: ''
+  stderr: ''
+timestamp: 2026-11-30T08:05:45.332635Z
+total_duration_secs: 0
+signature: null
+signer_public_key: null
+attest_version: 0.4.0
+causal_events:
+- 11f838b323067f868656b88299b33c54947805817e4aaeff59d1ae54b2e8499f
+causal_chain_hash: 11f838b323067f868656b88299b33c54947805817e4aaeff59d1ae54b2e8499f
+provenance:
+  invocation_id: 2b14dea3-db06-4de8-bb3e-5ba40cc77d1c
+  started_at: 2026-11-30T08:05:45.332318Z
+  pipeline_name: fixture
+  source: null
+  runner_os: macos
+  runner_arch: aarch64
+  ci: null
+  steps:
+  - name: build
+    needs: []
+    command_hash: 3f099f7ef174f05577c3fcdac287965987b44fe8339b2654b40ab3c1d2bd4241
+    inputs:
+    - in.txt
+    outputs:
+    - out.txt
+  artifacts: []
+  execution:
+    mode: native
+isolation:
+  mode: none
+  platform: macos
+  controls:
+  - name: network
+    status: not-enforced
+    detail: steps run as ordinary processes
+  - name: filesystem
+    status: not-enforced
+    detail: steps see the whole filesystem
+  - name: capabilities
+    status: not-enforced
+    detail: steps keep the runner's privileges
+  - name: environment
+    status: not-enforced
+    detail: the runner's environment is inherited
+  - name: memory
+    status: not-enforced
+    detail: no limit
+  - name: open-files
+    status: not-enforced
+    detail: no limit
+  - name: cpu
+    status: not-enforced
+    detail: no limit
+  - name: timeout
+    status: not-enforced
+    detail: no limit
+  - name: inputs
+    status: not-enforced
+    detail: no step executed (every step was a cache hit)

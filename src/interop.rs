@@ -860,6 +860,7 @@ fn verify_original_projection(
             workspace: options.workspace.clone(),
             trust_store: options.trust_store.clone(),
             trust_receipt_timestamp: false,
+            now: None,
             policy: crate::verify::Policy {
                 required: vec![crate::verify::Requirement::Signature],
             },
