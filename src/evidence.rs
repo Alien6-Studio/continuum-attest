@@ -412,6 +412,7 @@ pub fn verify_with_policy_and_log(
         workspace: std::env::current_dir()?,
         trust_store: Some(trust_store.to_path_buf()),
         trust_receipt_timestamp: false,
+        now: None,
         policy: Policy { required },
     };
     let mut verdict = crate::verify::verify_receipt_bytes(

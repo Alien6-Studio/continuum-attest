@@ -31,6 +31,11 @@ pub struct VerifyOptions {
     /// revocation meant to stop them. Kept as an opt-in because receipts
     /// written before timestamping existed cannot acquire a token now.
     pub trust_receipt_timestamp: bool,
+    /// The instant trust material is judged at. `None` reads the system
+    /// clock, which is what a recipient verifying today wants; a fixed
+    /// instant makes a verdict reproducible, so a recorded case keeps its
+    /// expected result after the bundle it relies on has expired.
+    pub now: Option<chrono::DateTime<chrono::Utc>>,
     /// What the caller requires of the evidence, beyond "no check failed".
     pub policy: Policy,
 }
@@ -494,7 +499,7 @@ pub fn verify_receipt_bytes(
     let trust_material = trust_material(
         opts,
         signed_by.as_deref(),
-        chrono::Utc::now(),
+        opts.now.unwrap_or_else(chrono::Utc::now),
         &mut warnings,
     );
     let execution = receipt

@@ -2238,6 +2238,7 @@ fn handle_verify(
         workspace,
         trust_store: trust_store.map(std::path::PathBuf::from),
         trust_receipt_timestamp,
+        now: None,
         policy,
     };
 

@@ -112,6 +112,7 @@ fn a_timestamp_token_defeats_a_backdated_receipt() {
         workspace: workspace.path().to_path_buf(),
         trust_store: Some(trust_dir.clone()),
         trust_receipt_timestamp: true,
+        now: None,
         policy: Default::default(),
     };
 
