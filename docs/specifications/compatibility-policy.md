@@ -23,9 +23,13 @@ A release writes a fixed set of format versions (listed in
 does not by itself change any format version, and a format version changes
 only for the reasons in section 3.
 
-The machine-readable results do not yet carry a version of their own. Until
-they do, a change to them is governed as in section 4, and adding that version
-is part of the work toward 1.0.
+The NDJSON record emitted by `attest verify --format json RECEIPT` has the
+[verification result v1 schema](../../schemas/verification-result-v1.schema.json),
+identified by `urn:continuum-attest:verification-result:v1`. The identifier
+belongs to the published schema. Instances retain their existing fields.
+Archive and interoperability results have separate contracts. A breaking
+change to a versioned output requires a new output schema and a major CLI
+release under section 4, independently of any evidence format change.
 
 ## 2. What a recipient can rely on
 

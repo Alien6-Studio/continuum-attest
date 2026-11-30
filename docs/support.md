@@ -110,14 +110,14 @@ fails when a result is worse than the baseline by more than:
 - **time**: a factor of 2;
 - **peak memory**: a factor of 1.5.
 
-The comparison is enforced only when the baseline was recorded on the same OS
-and architecture; otherwise it prints the figures and says it is not enforced.
-The checked-in baseline comes from a developer machine, so **no CI job runs the
-comparison yet**: runners differ from it by more than the tolerance, and a
-check that fails for that reason would be noise. Wiring it needs a baseline
-recorded on the runner class that will run it (same runner label, recorded by
-the same script), kept beside this one. Until that exists, regressions are
-caught only if the maintainer runs the script locally before a release.
+The local comparison enforces those tolerances for matching OS and
+architecture. Use like-for-like hardware for meaningful local results.
+
+The `Verification performance` CI job measures both the checksum-pinned
+Linux x86_64 `1.0.0-rc.1` release binary and the candidate on the same runner,
+with the same workloads and warm-cache procedure. It uses the two tolerances
+above and records the reference measurements as a workflow artifact. The
+checked-in macOS baseline serves local comparison on similar hardware.
 
 Updating the baseline is a deliberate commit that explains the change in
 workload, tool or hardware.
