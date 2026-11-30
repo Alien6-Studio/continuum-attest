@@ -1,0 +1,12 @@
+version = 1
+
+[[key]]
+id = "227cd966280fb14b79bfbbd99bab5eab"
+name = "release"
+status = "trusted"
+
+[[key]]
+id = "d5f63d844b47a7b149bab8333f9d0900"
+name = "builder"
+status = "revoked"
+revoked_at = "2026-11-30T08:05:47.354149Z"
