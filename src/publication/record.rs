@@ -1,8 +1,8 @@
 //! Retained publication material. Producer status cannot authorize a proof:
 //! the recipient checks the opening, its own log identity and every path.
 
+use crate::utc::UtcTime;
 use anyhow::{ensure, Context, Result};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::verify::{Check, CheckStatus};
@@ -46,7 +46,7 @@ impl UnconfirmedReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Submission {
-    pub started_at: DateTime<Utc>,
+    pub started_at: UtcTime,
     pub returned_index: Option<u64>,
 }
 
@@ -75,7 +75,7 @@ pub struct PublicationRecord {
     pub log_id: String,
     pub submit_url: String,
     /// Producer clock only; this is not a trusted log timestamp.
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTime,
     pub submissions: Vec<Submission>,
     pub outcome: PublicationState,
 }

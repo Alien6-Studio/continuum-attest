@@ -1,6 +1,7 @@
 use attest::sandbox::filesystem_security::*;
 use attest::sandbox::seccomp::SeccompViolation;
 use attest::sandbox::*;
+use attest::utc::UtcTime;
 use std::path::PathBuf;
 use tokio;
 
@@ -206,7 +207,7 @@ fn test_violation_detector() {
     // Add multiple violations
     for i in 0..3 {
         let violation = SeccompViolation {
-            timestamp: chrono::Utc::now(),
+            timestamp: UtcTime::now(),
             pid: 1000 + i,
             syscall: format!("syscall_{}", i),
             action: seccomp::SeccompAction::Kill,

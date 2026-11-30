@@ -10,6 +10,7 @@
 //! fails this test; the answer is a versioning decision and a new case,
 //! not a rewritten expectation. See `tests/fixtures/verdicts/README.md`.
 
+use attest::utc::UtcTime;
 use attest::verify::{verify_receipt_bytes, Policy, Requirement, VerifyOptions};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -28,7 +29,7 @@ struct Case {
     retained_state: Vec<String>,
     policy: Vec<Requirement>,
     /// The instant the verdict is judged at.
-    clock: chrono::DateTime<chrono::Utc>,
+    clock: UtcTime,
     options: Options,
     expected: Expected,
 }

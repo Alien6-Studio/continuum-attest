@@ -3,6 +3,7 @@
 //! This module provides fine-grained filesystem access control, path traversal
 //! prevention, and filesystem violation detection for enhanced security.
 
+use crate::utc::UtcTime;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -123,7 +124,7 @@ impl Default for FilesystemSecurityPolicy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FilesystemViolation {
     /// Timestamp of violation
-    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub timestamp: UtcTime,
     /// Path that was accessed
     pub path: PathBuf,
     /// Attempted access mode
@@ -207,7 +208,7 @@ impl FilesystemSecurityManager {
         // Check for path traversal
         if self.policy.prevent_path_traversal && self.has_path_traversal(&normalized_path) {
             self.record_violation(FilesystemViolation {
-                timestamp: chrono::Utc::now(),
+                timestamp: UtcTime::now(),
                 path: normalized_path,
                 attempted_access: access_mode,
                 violation_type: FilesystemViolationType::PathTraversal,
@@ -223,7 +224,7 @@ impl FilesystemSecurityManager {
             // Check forbidden extensions
             if self.policy.forbidden_extensions.contains(&ext_str) {
                 self.record_violation(FilesystemViolation {
-                    timestamp: chrono::Utc::now(),
+                    timestamp: UtcTime::now(),
                     path: normalized_path,
                     attempted_access: access_mode,
                     violation_type: FilesystemViolationType::ForbiddenExtension,
@@ -236,7 +237,7 @@ impl FilesystemSecurityManager {
             if let Some(allowed) = &self.policy.allowed_extensions {
                 if !allowed.contains(&ext_str) {
                     self.record_violation(FilesystemViolation {
-                        timestamp: chrono::Utc::now(),
+                        timestamp: UtcTime::now(),
                         path: normalized_path,
                         attempted_access: access_mode,
                         violation_type: FilesystemViolationType::ForbiddenExtension,
@@ -264,7 +265,7 @@ impl FilesystemSecurityManager {
 
         if !is_allowed {
             self.record_violation(FilesystemViolation {
-                timestamp: chrono::Utc::now(),
+                timestamp: UtcTime::now(),
                 path: normalized_path,
                 attempted_access: access_mode,
                 violation_type: FilesystemViolationType::ForbiddenPath,
@@ -280,7 +281,7 @@ impl FilesystemSecurityManager {
         if let Some(max_size) = self.policy.max_file_size {
             if size > max_size {
                 self.record_violation(FilesystemViolation {
-                    timestamp: chrono::Utc::now(),
+                    timestamp: UtcTime::now(),
                     path: path.to_path_buf(),
                     attempted_access: AccessMode::ReadWrite,
                     violation_type: FilesystemViolationType::FileSizeLimit,
@@ -306,7 +307,7 @@ impl FilesystemSecurityManager {
             let total_usage: u64 = self.disk_usage_tracker.values().sum();
             if total_usage > max_usage {
                 self.record_violation(FilesystemViolation {
-                    timestamp: chrono::Utc::now(),
+                    timestamp: UtcTime::now(),
                     path: path.to_path_buf(),
                     attempted_access: AccessMode::ReadWrite,
                     violation_type: FilesystemViolationType::DiskUsageLimit,

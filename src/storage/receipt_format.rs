@@ -1,6 +1,6 @@
 //! Shared receipt wire types and exact CLI signing bytes.
+use crate::utc::UtcTime;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Receipt schema version written by this binary. Bump only on a breaking
@@ -19,7 +19,7 @@ pub struct Receipt {
     pub schema_version: Option<u32>,
     pub pipeline_hash: String,
     pub steps: Vec<StepResult>,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcTime,
     pub total_duration_secs: u64,
     pub signature: Option<String>,
     pub signer_public_key: Option<String>,
@@ -111,7 +111,7 @@ pub fn receipt_signing_bytes(receipt: &Receipt) -> Result<String> {
 #[serde(deny_unknown_fields)]
 pub struct ExecutionProvenance {
     pub invocation_id: Option<String>,
-    pub started_at: Option<DateTime<Utc>>,
+    pub started_at: Option<UtcTime>,
     pub pipeline_name: Option<String>,
     pub source: Option<SourceInfo>,
     pub runner_os: String,
@@ -187,7 +187,7 @@ mod tests {
                 stderr: String::new(),
                 capsule_hash: None,
             }],
-            timestamp: Utc::now(),
+            timestamp: UtcTime::now(),
             total_duration_secs: 1,
             signature: None,
             signer_public_key: None,

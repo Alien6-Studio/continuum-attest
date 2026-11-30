@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use attest::storage::{Receipt, Storage};
+use attest::utc::UtcTime;
 use std::collections::HashSet;
 use tempfile::TempDir;
 
@@ -10,7 +11,7 @@ fn make_receipt(discriminator: u64) -> Receipt {
         schema_version: Some(1),
         pipeline_hash: format!("hash-{discriminator}"),
         steps: vec![],
-        timestamp: chrono::Utc::now(),
+        timestamp: UtcTime::now(),
         total_duration_secs: discriminator,
         signature: None,
         signer_public_key: None,

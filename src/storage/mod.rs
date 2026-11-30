@@ -2,8 +2,8 @@ pub mod causal_ledger;
 pub mod content_store;
 pub mod receipt;
 
+use crate::utc::{Duration as UtcDuration, UtcTime};
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -18,8 +18,8 @@ pub struct CacheStats {
     pub total_entries: usize,
     pub total_size_bytes: u64,
     pub total_cache_hits: u64,
-    pub oldest_entry: Option<DateTime<Utc>>,
-    pub newest_entry: Option<DateTime<Utc>>,
+    pub oldest_entry: Option<UtcTime>,
+    pub newest_entry: Option<UtcTime>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -46,7 +46,7 @@ pub struct CacheEntry {
     pub command: String,
     pub environment_hash: String,
     pub result: StepResult,
-    pub cached_at: DateTime<Utc>,
+    pub cached_at: UtcTime,
     pub dependencies: Vec<String>,
     pub metadata: HashMap<String, String>,
 }
@@ -54,17 +54,17 @@ pub struct CacheEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheIndex {
     pub entries: HashMap<String, CacheIndexEntry>,
-    pub last_updated: DateTime<Utc>,
+    pub last_updated: UtcTime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheIndexEntry {
     pub content_hash: String,
     pub step_name: String,
-    pub cached_at: DateTime<Utc>,
+    pub cached_at: UtcTime,
     pub file_size: u64,
     pub access_count: u64,
-    pub last_accessed: DateTime<Utc>,
+    pub last_accessed: UtcTime,
 }
 
 #[derive(Debug)]
@@ -112,7 +112,7 @@ deterministic: true
 cache_enabled: true
 created: "{}"
 "#,
-            Utc::now().to_rfc3339()
+            UtcTime::now().to_rfc3339_plus00()
         );
 
         fs::write(self.attest_dir.join("config.yaml"), config)?;
@@ -282,7 +282,7 @@ created: "{}"
             command: command.to_string(),
             environment_hash,
             result,
-            cached_at: Utc::now(),
+            cached_at: UtcTime::now(),
             dependencies,
             metadata: HashMap::new(),
         })
@@ -294,7 +294,7 @@ created: "{}"
         if !index_file.exists() {
             let index = CacheIndex {
                 entries: HashMap::new(),
-                last_updated: Utc::now(),
+                last_updated: UtcTime::now(),
             };
 
             let content = serde_yaml::to_string(&index)?;
@@ -314,7 +314,7 @@ created: "{}"
         } else {
             CacheIndex {
                 entries: HashMap::new(),
-                last_updated: Utc::now(),
+                last_updated: UtcTime::now(),
             }
         };
 
@@ -323,14 +323,14 @@ created: "{}"
         let entry = CacheIndexEntry {
             content_hash: content_hash.to_string(),
             step_name: step_name.to_string(),
-            cached_at: Utc::now(),
+            cached_at: UtcTime::now(),
             file_size,
             access_count: 1,
-            last_accessed: Utc::now(),
+            last_accessed: UtcTime::now(),
         };
 
         index.entries.insert(content_hash.to_string(), entry);
-        index.last_updated = Utc::now();
+        index.last_updated = UtcTime::now();
 
         let content = serde_yaml::to_string(&index)?;
         fs::write(index_file, content)?;
@@ -375,8 +375,8 @@ created: "{}"
         let content = fs::read_to_string(&index_file)?;
         let mut index: CacheIndex = serde_yaml::from_str(&content)?;
 
-        let max_age = chrono::Duration::days(max_age_days as i64);
-        let cutoff_time = Utc::now() - max_age;
+        let max_age = UtcDuration::days(max_age_days as i64);
+        let cutoff_time = UtcTime::now() - max_age;
 
         let mut removed_entries = 0;
         let mut removed_size = 0;
@@ -410,7 +410,7 @@ created: "{}"
         }
 
         // Update index
-        index.last_updated = Utc::now();
+        index.last_updated = UtcTime::now();
         let updated_content = serde_yaml::to_string(&index)?;
         fs::write(index_file, updated_content)?;
 
@@ -695,7 +695,7 @@ created: "{}"
         // Ensure receipts directory exists
         fs::create_dir_all(&self.receipts_dir)?;
 
-        let timestamp = receipt.timestamp.format("%Y%m%d_%H%M%S_%3f").to_string();
+        let timestamp = receipt.timestamp.format_filename();
         let content = serde_yaml::to_string(receipt)?;
         write_receipt_unique(&self.receipts_dir, &timestamp, None, &content)
     }

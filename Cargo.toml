@@ -83,8 +83,10 @@ thiserror = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-# Time handling
-chrono = { version = "0.4", features = ["serde"] }
+# Time handling: calendar arithmetic only, replacing chrono (#32). The text
+# form of every timestamp is written by hand in src/utc.rs, because it is part
+# of the signed bytes; no formatting, parsing or local-offset features needed.
+time = { version = "0.3", default-features = false, features = ["std"] }
 
 # Pattern matching for .attestignore
 ignore = "0.4"

@@ -137,9 +137,7 @@ fn distinct_causal_events_never_share_an_identity() {
         causal_parents: Vec::new(),
         input_hash: "1".repeat(64),
         output_hash: "2".repeat(64),
-        timestamp: chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc),
+        timestamp: attest::utc::UtcTime::parse_rfc3339("2026-01-01T00:00:00Z").unwrap(),
         exit_code: 0,
         signer_public_key: None,
         signature: None,

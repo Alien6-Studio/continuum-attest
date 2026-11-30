@@ -3,6 +3,7 @@
 //! This module provides cryptographic verification of container images
 //! to ensure they are signed and trusted before execution in ATTEST pipelines.
 
+use crate::utc::UtcTime;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -67,7 +68,7 @@ pub struct VerificationResult {
     /// Any verification errors or warnings
     pub messages: Vec<String>,
     /// Verification timestamp
-    pub verified_at: chrono::DateTime<chrono::Utc>,
+    pub verified_at: UtcTime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,7 +119,7 @@ impl ImageVerifier {
             image_digest: String::new(),
             signature_info: None,
             messages: vec![],
-            verified_at: chrono::Utc::now(),
+            verified_at: UtcTime::now(),
         };
 
         // Skip verification if not required
@@ -343,7 +344,7 @@ impl ImageVerifier {
                 // Store additional metadata
                 sig_info.metadata.insert(
                     "verification_time".to_string(),
-                    chrono::Utc::now().to_rfc3339(),
+                    UtcTime::now().to_rfc3339_plus00(),
                 );
             }
         }

@@ -8,6 +8,7 @@ use attest::executor::{Executor, ExecutorConfig};
 use attest::pipeline::{Pipeline, Step};
 use attest::sandbox::{ContainerRuntime, IsolationLevel, ResourceLimits, SandboxConfig};
 use attest::storage::Storage;
+use attest::utc::UtcTime;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -263,8 +264,7 @@ async fn test_executor_creation_and_basic_execution() -> Result<()> {
 async fn test_isolated_execution_mode() -> Result<()> {
     let mut ctx = TestExecutionContext::new().await?;
 
-    let fixed =
-        chrono::DateTime::from_timestamp(946_684_800, 0).context("valid fixed timestamp")?; // 2000-01-01T00:00:00Z
+    let fixed = attest::utc::UtcTime::from_unix(946_684_800, 0).context("valid fixed timestamp")?; // 2000-01-01T00:00:00Z
 
     let config = ExecutorConfig {
         isolated: true,
@@ -320,7 +320,7 @@ async fn test_hermetic_receipt_uses_source_date_epoch() -> Result<()> {
     let mut executor = Executor::new(&mut ctx.storage, config)?;
     let receipt = executor.run(&ctx.pipeline).await?;
 
-    let epoch = chrono::DateTime::from_timestamp(attest::executor::HERMETIC_SOURCE_DATE_EPOCH, 0)
+    let epoch = attest::utc::UtcTime::from_unix(attest::executor::HERMETIC_SOURCE_DATE_EPOCH, 0)
         .context("valid hermetic epoch")?;
     assert_eq!(
         receipt.timestamp, epoch,
@@ -336,10 +336,10 @@ async fn test_hermetic_receipt_uses_source_date_epoch() -> Result<()> {
 async fn test_default_receipt_keeps_wall_clock_timestamp() -> Result<()> {
     let mut ctx = TestExecutionContext::new().await?;
 
-    let before = chrono::Utc::now();
+    let before = UtcTime::now();
     let mut executor = Executor::new(&mut ctx.storage, ExecutorConfig::default())?;
     let receipt = executor.run(&ctx.pipeline).await?;
-    let after = chrono::Utc::now();
+    let after = UtcTime::now();
 
     assert!(
         receipt.timestamp >= before && receipt.timestamp <= after,

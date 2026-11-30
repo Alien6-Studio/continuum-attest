@@ -3,6 +3,7 @@
 //! Checks run in order — schema, consistency, signature, recompute — and are
 //! reported independently. All checks are local; no network I/O is performed.
 
+use crate::utc::UtcTime;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -35,7 +36,7 @@ pub struct VerifyOptions {
     /// clock, which is what a recipient verifying today wants; a fixed
     /// instant makes a verdict reproducible, so a recorded case keeps its
     /// expected result after the bundle it relies on has expired.
-    pub now: Option<chrono::DateTime<chrono::Utc>>,
+    pub now: Option<UtcTime>,
     /// What the caller requires of the evidence, beyond "no check failed".
     pub policy: Policy,
 }
@@ -214,7 +215,7 @@ pub struct TrustMaterial {
     pub state: String,
     pub issuer: Option<String>,
     pub sequence: Option<u64>,
-    pub valid_until: Option<chrono::DateTime<chrono::Utc>>,
+    pub valid_until: Option<UtcTime>,
     /// What the state was judged against. Always `local clock`; stated so
     /// that a reader does not assume trusted time.
     pub judged_by: String,
@@ -499,7 +500,7 @@ pub fn verify_receipt_bytes(
     let trust_material = trust_material(
         opts,
         signed_by.as_deref(),
-        opts.now.unwrap_or_else(chrono::Utc::now),
+        opts.now.unwrap_or_else(UtcTime::now),
         &mut warnings,
     );
     let execution = receipt
@@ -533,7 +534,7 @@ pub fn verify_receipt_bytes(
 fn trust_material(
     opts: &VerifyOptions,
     signer_public_key: Option<&str>,
-    now: chrono::DateTime<chrono::Utc>,
+    now: UtcTime,
     warnings: &mut Vec<String>,
 ) -> TrustMaterial {
     let store = opts
@@ -656,10 +657,7 @@ fn consistency_check(receipt: &Receipt) -> Check {
 /// then uses to judge revocation. A receipt without a token is not a
 /// failure — timestamping is opt-in — but it does mean nothing independent
 /// says when it was signed.
-fn timestamp_check(
-    receipt: &Receipt,
-    opts: &VerifyOptions,
-) -> (Check, Option<chrono::DateTime<chrono::Utc>>) {
+fn timestamp_check(receipt: &Receipt, opts: &VerifyOptions) -> (Check, Option<UtcTime>) {
     use base64::Engine as _;
 
     let Some(encoded) = &receipt.timestamp_token else {
@@ -726,7 +724,7 @@ fn timestamp_check(
         Ok(verified) => {
             let detail = format!(
                 "signature timestamped {} by {}",
-                verified.info.gen_time.to_rfc3339(),
+                verified.info.gen_time.to_rfc3339_plus00(),
                 verified.signer
             );
             (
@@ -745,7 +743,7 @@ fn timestamp_check(
 fn signature_check(
     receipt: &Receipt,
     opts: &VerifyOptions,
-    trusted_time: Option<chrono::DateTime<chrono::Utc>>,
+    trusted_time: Option<UtcTime>,
     warnings: &mut Vec<String>,
 ) -> (Check, Option<String>) {
     let (signature, public_key_hex) = match (&receipt.signature, &receipt.signer_public_key) {
@@ -899,7 +897,7 @@ fn signature_check(
 
 enum KeyTrust {
     Trusted,
-    Revoked(chrono::DateTime<chrono::Utc>),
+    Revoked(UtcTime),
     Unknown,
 }
 
@@ -930,7 +928,7 @@ fn key_trust_status(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyTru
                     crate::keys::KeyStatus::Revoked => match entry.revoked_at {
                         Some(at) => KeyTrust::Revoked(at),
                         // revoked without a date: treat as always revoked
-                        None => KeyTrust::Revoked(chrono::DateTime::<chrono::Utc>::MIN_UTC),
+                        None => KeyTrust::Revoked(UtcTime::MIN),
                     },
                 },
                 // A `.pub` file says the key exists. Only a policy entry

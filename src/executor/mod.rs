@@ -1,5 +1,5 @@
+use crate::utc::UtcTime;
 use anyhow::{Context, Result};
-use chrono::Utc;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -1012,7 +1012,7 @@ impl<'a> Executor<'a> {
     /// revocation-window precision for reproducibility: verifiers must
     /// treat a pinned timestamp as the declared build epoch, not as
     /// evidence the signature predates a revocation.
-    fn receipt_timestamp(&self) -> chrono::DateTime<Utc> {
+    fn receipt_timestamp(&self) -> UtcTime {
         if let Some(fixed) = self
             .config
             .sandbox_config
@@ -1023,11 +1023,11 @@ impl<'a> Executor<'a> {
             return fixed;
         }
         if self.config.hermetic_env {
-            if let Some(epoch) = chrono::DateTime::from_timestamp(HERMETIC_SOURCE_DATE_EPOCH, 0) {
+            if let Some(epoch) = UtcTime::from_unix(HERMETIC_SOURCE_DATE_EPOCH, 0) {
                 return epoch;
             }
         }
-        Utc::now()
+        UtcTime::now()
     }
 
     /// Execute a `capsule:` step inside its capsule. The

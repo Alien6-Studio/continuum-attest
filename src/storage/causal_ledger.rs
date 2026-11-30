@@ -19,8 +19,8 @@
 //! that is a different property from the one here, and this module should
 //! not be read as offering it.
 
+use crate::utc::UtcTime;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -42,7 +42,7 @@ pub struct CausalEvent {
     /// Output hash after execution
     pub output_hash: String,
     /// Execution timestamp
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcTime,
     /// Step execution result
     pub exit_code: i32,
     /// Pipeline context hash
@@ -81,7 +81,7 @@ pub struct CausalChain {
     /// Ordered sequence of causal events
     pub events: Vec<CausalEvent>,
     /// Chain creation timestamp
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTime,
     /// Total chain hash (Merkle root)
     pub chain_hash: String,
     /// Digital signature of entire chain
@@ -155,7 +155,7 @@ impl CausalLedger {
         // Create ledger metadata
         let metadata = serde_json::json!({
             "version": "0.1.0",
-            "created_at": Utc::now().to_rfc3339(),
+            "created_at": UtcTime::now().to_rfc3339_plus00(),
             "description": "ATTEST Causal Ledger - Merkle-DAG based execution journal",
             "algorithm": "Blake3 + Ed25519"
         });
@@ -227,7 +227,7 @@ impl CausalLedger {
             causal_parents: causal_parents.clone(),
             input_hash: input_hash.to_string(),
             output_hash: output_hash.to_string(),
-            timestamp: Utc::now(),
+            timestamp: UtcTime::now(),
             exit_code,
             pipeline_hash: pipeline_hash.to_string(),
             environment_hash: environment_hash.to_string(),
@@ -304,7 +304,7 @@ impl CausalLedger {
             "causal_parents": event.causal_parents,
             "input_hash": event.input_hash,
             "output_hash": event.output_hash,
-            "timestamp": event.timestamp.to_rfc3339(),
+            "timestamp": event.timestamp.to_rfc3339_plus00(),
             "exit_code": event.exit_code,
             "pipeline_hash": event.pipeline_hash,
             "environment_hash": event.environment_hash
@@ -346,7 +346,7 @@ impl CausalLedger {
         let mut chain = CausalChain {
             chain_id: chain_id.clone(),
             events,
-            created_at: Utc::now(),
+            created_at: UtcTime::now(),
             chain_hash,
             chain_signature: None,
         };
@@ -375,7 +375,7 @@ impl CausalLedger {
     /// the thing this ledger exists to record -- could be rewritten without
     /// changing any event id or the chain root. The timestamp used is the
     /// one stored on the event, so the id can actually be recomputed; the
-    /// previous derivation mixed in a separate `Utc::now()` that was never
+    /// previous derivation mixed in a separate `UtcTime::now()` that was never
     /// written down, which made it unverifiable by construction.
     ///
     /// Lengths are prefixed so that no concatenation of fields can be read
@@ -403,7 +403,7 @@ impl CausalLedger {
         crate::hashing::hash_field(
             &mut hasher,
             "timestamp",
-            event.timestamp.to_rfc3339().as_bytes(),
+            event.timestamp.to_rfc3339_plus00().as_bytes(),
         );
         crate::hashing::hash_field(
             &mut hasher,
@@ -444,7 +444,7 @@ impl CausalLedger {
             "causal_parents": event.causal_parents,
             "input_hash": event.input_hash,
             "output_hash": event.output_hash,
-            "timestamp": event.timestamp.to_rfc3339(),
+            "timestamp": event.timestamp.to_rfc3339_plus00(),
             "exit_code": event.exit_code,
             "pipeline_hash": event.pipeline_hash,
             "environment_hash": event.environment_hash

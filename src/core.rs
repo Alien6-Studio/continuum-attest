@@ -1,5 +1,6 @@
 //! ATTEST Core - Main orchestration logic with operation modes support
 
+use crate::utc::UtcTime;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -70,7 +71,7 @@ pub struct IsolationConfig {
     pub isolation_level: crate::sandbox::IsolationLevel,
     pub container_runtime: Option<crate::sandbox::ContainerRuntime>,
     pub deterministic_environment: bool,
-    pub fixed_timestamp: Option<chrono::DateTime<chrono::Utc>>,
+    pub fixed_timestamp: Option<UtcTime>,
     pub enforce_resource_limits: bool,
     pub network_policy: crate::sandbox::NetworkPolicy,
 }
@@ -198,7 +199,7 @@ impl ModeConfig {
                 isolation_level: crate::sandbox::IsolationLevel::StrictContainer,
                 container_runtime: Some(crate::sandbox::ContainerRuntime::Podman),
                 deterministic_environment: true,
-                fixed_timestamp: Some(chrono::Utc::now()),
+                fixed_timestamp: Some(UtcTime::now()),
                 enforce_resource_limits: true,
                 network_policy: crate::sandbox::NetworkPolicy::Disabled,
             },
@@ -590,7 +591,7 @@ impl AttestCore {
 
         let receipts_dir = workspace.join(".attest").join("receipts");
         std::fs::create_dir_all(&receipts_dir)?;
-        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let stamp = UtcTime::now().format_compact();
         let receipt_path = crate::storage::write_receipt_unique(
             &receipts_dir,
             &stamp,
@@ -779,7 +780,7 @@ impl AttestCore {
             .unwrap_or_else(|| receipt_a.pipeline_hash.chars().take(8).collect());
         let receipts_dir = workspace.join(".attest").join("receipts");
         std::fs::create_dir_all(&receipts_dir)?;
-        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let stamp = UtcTime::now().format_compact();
         let receipt_path = crate::storage::write_receipt_unique(
             &receipts_dir,
             &stamp,

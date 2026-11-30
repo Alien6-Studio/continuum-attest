@@ -1,5 +1,6 @@
 use anyhow::Result;
 use attest::core::AttestCore;
+use attest::utc::{Duration as UtcDuration, UtcTime};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -1745,7 +1746,7 @@ fn handle_trust(action: TrustCommands) -> i32 {
                     eprintln!("error: cannot determine working directory: {e}");
                     std::process::exit(2);
                 });
-            let validity = chrono::Duration::days(i64::from(valid_for));
+            let validity = UtcDuration::days(i64::from(valid_for));
             match attest::trust::produce(&workspace, key.as_deref(), validity, successor.as_deref())
                 .and_then(|bundle| {
                     attest::trust::write(&bundle, std::path::Path::new(&output))?;
@@ -1784,7 +1785,7 @@ fn handle_trust(action: TrustCommands) -> i32 {
                 &workspace,
                 std::path::Path::new(&bundle),
                 issuer.as_deref(),
-                chrono::Utc::now(),
+                UtcTime::now(),
             ) {
                 Ok(report) => {
                     if report.already_current {
@@ -1850,7 +1851,7 @@ fn handle_trust(action: TrustCommands) -> i32 {
                     return 2;
                 }
             };
-            let report = attest::trust::report(path, &parsed, chrono::Utc::now());
+            let report = attest::trust::report(path, &parsed, UtcTime::now());
             if format == "json" {
                 println!(
                     "{}",
@@ -2881,7 +2882,7 @@ async fn handle_causal_events(limit: usize, step_filter: Option<String>) -> Resu
     for event in &events {
         println!(
             "{}  {:<24}  exit {:<3}  {}",
-            event.timestamp.to_rfc3339(),
+            event.timestamp.to_rfc3339_plus00(),
             event.step_name,
             event.exit_code,
             &event.event_id[..event.event_id.len().min(12)]

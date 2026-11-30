@@ -11,6 +11,7 @@
 //! `image_verification::verify_with_cosign`. Minimum supported cosign
 //! version: 2.2 (annotations + KMS providers), checked at runtime.
 
+use crate::utc::UtcTime;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -339,7 +340,7 @@ fn write_signing_receipt(
         schema_version: Some(crate::storage::RECEIPT_SCHEMA_VERSION),
         pipeline_hash: input_hash,
         steps: vec![step],
-        timestamp: chrono::Utc::now(),
+        timestamp: UtcTime::now(),
         total_duration_secs: 0,
         signature: None,
         signer_public_key: None,
@@ -370,7 +371,7 @@ fn write_signing_receipt(
         .unwrap_or_else(|| workspace.join(".attest").join("receipts"));
     std::fs::create_dir_all(&receipts_dir)
         .with_context(|| format!("cannot create {}", receipts_dir.display()))?;
-    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let stamp = UtcTime::now().format_compact();
     crate::storage::write_receipt_unique(
         &receipts_dir,
         &stamp,
