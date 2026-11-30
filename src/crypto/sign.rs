@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rand_core::OsRng;
+use getrandom::{rand_core::UnwrapErr, SysRng};
 use std::fs;
 use std::path::Path;
 
@@ -12,7 +12,7 @@ pub struct AttestKeypair {
 
 impl AttestKeypair {
     pub fn generate() -> Self {
-        let mut csprng = OsRng;
+        let mut csprng = UnwrapErr(SysRng);
         let signing_key = SigningKey::generate(&mut csprng);
         let verifying_key = signing_key.verifying_key();
         Self {
