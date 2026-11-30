@@ -2,10 +2,11 @@
 
 **The formats a 1.0 will promise to read, frozen for review.**
 
-This is a release candidate, not 1.0.0. It freezes the receipt, trust bundle
-and compatibility rules, and fixes the defects a second, independent verifier
-found while reading them. 1.0.0 follows once the independent security review
-has reported.
+This release candidate puts the receipt, trust bundle and compatibility
+rules up for review. It includes fixes from a second verifier implementation.
+The stable release requires both implementations to pass the shared
+fixtures and an independent security review with its blocking findings
+resolved.
 
 ## Install
 
@@ -19,16 +20,17 @@ The installed command is `attest`. Apache-2.0.
 
 **Verification is stricter where it was ambiguous.** A signature made at
 exactly the revocation instant now fails. A revocation kept in an accepted
-bundle can no longer be undone by a rolled-back trust policy. Unknown fields are refused at every depth.
-Dates follow RFC 3339 strictly and are written in one canonical form.
+bundle can no longer be undone by a rolled-back trust policy. Unknown fields
+are refused at every depth. The candidate narrows the accepted receipt
+timestamps and keeps the canonical UTC encoding used for signatures.
 
 **Manifest hashing no longer follows what it should not.** A declared path
 reached through a symlinked parent directory is refused, and a FIFO, socket or
 device is refused instead of blocking the hash.
 
 **`chrono` is gone.** Public types that carried `chrono::DateTime<Utc>` now
-carry `attest::utc::UtcTime`. Receipts, bundles and evidence written by 0.1.0
-to 0.4.0 read unchanged.
+carry `attest::utc::UtcTime`. Compatibility tests verify retained receipts,
+trust bundles and archives from earlier releases.
 
 The specifications, the support policy, the threat model and the performance
 baseline are in the repository. Full notes:
@@ -36,10 +38,11 @@ baseline are in the repository. Full notes:
 
 ## Check this release before you run it
 
-Check downloaded files and their origin. For the Linux x86-64 binary:
+For Linux x86-64, download the archive and its companion `.sha256` file.
+Check the download and its origin.
 
 ```console
-shasum -a 256 -c SHA256SUMS
+shasum -a 256 -c attest-v__VERSION__-linux-x86_64.tar.gz.sha256
 gh attestation verify attest-v__VERSION__-linux-x86_64.tar.gz --repo Alien6-Studio/continuum-attest --signer-workflow Alien6-Studio/continuum-attest/.github/workflows/release.yml --source-ref refs/tags/v__VERSION__
 ```
 

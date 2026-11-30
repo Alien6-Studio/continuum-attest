@@ -115,13 +115,13 @@ decision, in review, stating which of the following it is:
 change to a recorded digest, and the tests have no mode that rewrites a
 fixture.
 
-One expectation is recorded as a question rather than a decision: evidence
-packed by `attest-evidence/v1` (0.3.0) carries no causal events, so it cannot
-meet the chain-linkage requirement that the default policy has had since
-0.3.1. It verifies under a policy of signature, success and artifacts, and
-fails the default with linkage reported unmet. Whether that is the intended
-contract, or whether the default should treat v1 evidence differently, is to
-be decided before 1.0 and recorded here.
+The default evidence policy requires chain linkage for every format it reads.
+Archives written as `attest-evidence/v1` by 0.3.0 contain no causal events,
+so the verifier reports linkage as unmet under the default policy. A
+recipient who accepts the guarantees provided by v1 can verify those archives
+with `attest evidence verify --require signature,success,artifacts` and the
+independently configured trust store. This policy verifies the existing
+archive without transforming its evidence.
 
 ## 7. What a producer and a recipient must keep
 

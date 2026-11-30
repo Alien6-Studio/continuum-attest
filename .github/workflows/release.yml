@@ -17,6 +17,17 @@ permissions:
   contents: read
 
 jobs:
+  dependencies:
+    name: Check release dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+        with:
+          arguments: --all-features --locked
+
   # One list of platforms, read by the gates and by the build. A binary is
   # published only for a platform whose test suite passed on that platform,
   # and a target cannot be added to the build without its gate, because
@@ -41,7 +52,7 @@ jobs:
 
   gates:
     name: gates (${{ matrix.name }})
-    needs: platforms
+    needs: [platforms, dependencies]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -537,6 +548,11 @@ jobs:
             exit 1
           fi
           echo "title=$heading" >> "$GITHUB_OUTPUT"
+          if [[ "${version%%+*}" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
 
           # The note lives in .github/release-notes.md so it can be read and
           # edited without touching this workflow. Only the version is
@@ -557,4 +573,4 @@ jobs:
           generate_release_notes: false
           body_path: release-notes.md
           # A tag with a pre-release suffix (1.0.0-rc.1) is not the latest release.
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ steps.notes.outputs.prerelease == 'true' }}
