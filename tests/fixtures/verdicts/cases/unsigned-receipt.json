@@ -1,0 +1,46 @@
+{
+  "description": "An unsigned receipt fails the signature check when signatures are checked.",
+  "evidence": {
+    "receipt": "material/receipts/unsigned.yaml",
+    "workspace": null,
+    "artifacts": []
+  },
+  "trust_anchors": "material/trust/current",
+  "retained_state": [
+    "bundles/227cd966280fb14b79bfbbd99bab5eab.json"
+  ],
+  "policy": [],
+  "clock": "2026-12-10T00:00:00Z",
+  "options": {
+    "check_signatures": true,
+    "recompute": false,
+    "trust_receipt_timestamp": false
+  },
+  "expected": {
+    "verdict": "fail",
+    "checks": [
+      {
+        "name": "schema",
+        "status": "pass"
+      },
+      {
+        "name": "consistency",
+        "status": "pass"
+      },
+      {
+        "name": "signature",
+        "status": "fail"
+      },
+      {
+        "name": "timestamp",
+        "status": "skipped"
+      },
+      {
+        "name": "recompute",
+        "status": "skipped"
+      }
+    ],
+    "trust_material": "none",
+    "unmet": []
+  }
+}

@@ -419,6 +419,7 @@ pub async fn publish(
         workspace: std::env::current_dir()?,
         trust_store: Some(receipt_trust.into()),
         trust_receipt_timestamp: false,
+        now: None,
         policy: crate::verify::Policy {
             required: vec![crate::verify::Requirement::Signature],
         },
