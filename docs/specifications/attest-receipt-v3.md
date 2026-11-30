@@ -27,7 +27,13 @@ A receipt is stored as a YAML document. A reader MUST accept a receipt of at
 most 16 MiB and MUST refuse a larger one. A reader MUST refuse a field this
 specification does not define, in the receipt and in every object below. A
 field added later is therefore not silently ignored by an older reader; see
-section 9.
+section 9. This includes the objects under `provenance`, such as
+`provenance.execution`, whose `mode` variants accept no other field.
+
+A document that cannot be read as a receipt under these rules (a syntax
+error, a missing required field, a field of the wrong type, an unknown field)
+fails the `schema` check, the remaining checks are skipped, and the verdict is
+`fail`.
 
 The signed bytes are not the YAML text. They are defined in section 4, so that
 reformatting a stored receipt does not invalidate its signature.
@@ -36,7 +42,7 @@ reformatting a stored receipt does not invalidate its signature.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schema_version` | integer, optional | Receipt schema. Absent means 1. Written as 3 by attest 0.1.0 and later. |
+| `schema_version` | integer | Receipt schema. Written as 3 by attest 0.1.0 and later. A reader of version 3 refuses a receipt where it is absent or below 3 (section 9). |
 | `pipeline_hash` | string | Hash identifying the pipeline definition the run executed. |
 | `steps` | array of step results | One entry per executed step. |
 | `timestamp` | RFC 3339 UTC date-time | When the receipt was produced. Inside the signed bytes. |
@@ -116,6 +122,14 @@ The signature covers exactly the output of this procedure.
    the order this specification lists them, optional absent fields omitted.
 6. The signed message is the UTF-8 bytes of that string.
 
+Timestamps inside the signed bytes (`timestamp`, and every other date-time the
+receipt carries) are written in one canonical form: UTC with the suffix `Z`,
+and 0, 3, 6 or 9 fractional digits, whichever is the shortest that loses no
+precision. A writer MUST emit that form. A reader accepts any RFC 3339
+date-time with a numeric offset or `Z`, converts it to UTC, and re-emits the
+canonical form when it recomputes the signed bytes. A leap second (`:60`), a
+year outside 0000-9999 and any spelling that is not RFC 3339 are refused.
+
 `signature` is the Ed25519 signature (RFC 8032) over that message, hex-encoded.
 `signer_public_key` is the signer's raw public key, hex-encoded.
 
@@ -170,8 +184,15 @@ l:<blake3-hex-of-symlink-target-string> <normalized-relative-path>\n
 - Entries are sorted by the byte-wise order of the normalized path.
 - The `run:` line, present only in input manifests, binds the step's command;
   it is domain-separated from file contents by its prefix.
-- Symlinks are never followed. A symlink that escapes the workspace root is an
-  error.
+- Symlinks are never followed. A symlink whose target lies outside every
+  declared path is an error (`SymlinkUndeclared`), and so is one that escapes
+  the workspace root.
+- A parent directory of a declared path that is a symlink is an error, so a
+  declared path cannot reach outside the workspace through its parents. A
+  symlinked directory found inside a declared directory is recorded as a
+  symlink and not entered.
+- Anything that is not a regular file, a directory or a symlink (a FIFO, a
+  socket, a device) is an error, and is refused before it is opened.
 - A declared path that does not exist is an error, never a silent skip.
 - Directories contribute no line; empty directories are invisible.
 
@@ -215,11 +236,23 @@ show that the same principal signed any artifact.
 ## 8. Verification outcome
 
 A verifier reports five checks, in this order: `schema`, `consistency`,
-`signature`, `timestamp`, `recompute`, each `pass`, `fail` or `skipped`. A
-recipient's policy then lists requirements (signature, success, artifacts,
-capsule, linkage, identity, timestamp). A requirement whose check was skipped
-is unmet. The overall verdict is `fail` if any check failed or any requirement
-is unmet.
+`signature`, `timestamp`, `recompute`, each `pass`, `fail` or `skipped`.
+
+`consistency` is a structural check of the receipt alone: `attest_version` is
+not empty; `pipeline_hash` is 64 lowercase hex characters; there is at least
+one step; and every step's `input_hash` and `output_hash` is 64 lowercase hex
+characters. It reads no workspace and no key.
+
+A recipient's policy then lists requirements. The set is closed, 14 names:
+`signature`, `timestamp`, `recompute`, `linkage`, `trust`, `success`, `sbom`,
+`provenance`, `revision`, `identity`, `artifacts`, `capsule`, `log-inclusion`,
+`log-consistency`. A policy that names anything else is an error, not an
+ignored line. A requirement whose check was skipped is unmet. The overall
+verdict is `fail` if any check failed or any requirement is unmet.
+
+A trust store that cannot be loaded (damaged, unreadable) fails the
+`signature` check with the reason; it is reported as a failed check, not as an
+operational error, and the process exits with the verdict's code.
 
 `tests/fixtures/verdicts/` records the expected outcome case by case; it is
 the executable form of this section.
@@ -232,6 +265,10 @@ the executable form of this section.
   greater than the one it reads, with a message that tells the reader to
   upgrade, and MUST skip the remaining checks: it cannot know what they
   mean for fields it has not seen.
+- A verifier MUST fail the `schema` check, and skip the remaining checks, for
+  a receipt whose `schema_version` is absent or lower than the one it reads.
+  Such a receipt names no released version, and reading it by the rules of
+  another version would be a guess.
 - A verifier SHOULD accept every version it has ever documented as released.
   Versions 1 and 2 were never released; version 3 is the only version a
   published attest has written.

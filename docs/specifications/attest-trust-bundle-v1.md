@@ -62,9 +62,12 @@ bundle judged at the same instant gives the same result. The checks:
 - `schema`: `schema_version` is the one the verifier reads. A different value
   fails with the message "unsupported bundle schema N; this verifier reads 1".
   A verifier MUST refuse a version it does not know rather than guess at its
-  fields.
+  fields. When the document is a bundle of a later schema, the failure says
+  it declares schema N and that attest must be upgraded to read it; it is
+  reported as a newer format, not as a damaged file.
 - `issuer`: the claimed `key_id` equals the id derived from the issuer's
-  public key. An issuer cannot claim another key's name.
+  public key. An issuer cannot claim another key's name. The issuer's key is
+  found among `keys` by its public key, not by its id.
 - `signature`: present, 64 bytes of hex, and valid under the issuer key over
   the signed bytes.
 - `keys`: at least one key; each entry's id matches its public key; no id
@@ -103,9 +106,21 @@ trust`). It MUST apply these rules, in order:
    may move a revocation back, never forward, so a later date never reopens a
    window.
 
+A revocation is kept for as long as its bundle stays accepted. When a
+verifier resolves the status of a key, it reads the store's trust policy
+(`trust.toml`, the managed key files, legacy loose key files) and also every
+accepted bundle retained in the store. If any retained bundle lists that public
+key as revoked, the key is revoked, whatever the policy says; when several
+records give a date, the earliest `revoked_at` wins, and a revocation with no
+date counts as revoked from the beginning of time. A rolled-back `trust.toml`
+therefore cannot reinstate a key an accepted bundle revoked. A missing
+`trust.toml` is an empty policy, not an error; a store that cannot be loaded
+at all is reported as in `attest-receipt-v3.md`, section 8.
+
 Revocation is judged against the time of the signature, not the time of
-verification: a signature made before `revoked_at` can still be judged on its
-own merits, and the timestamp token (`attest-receipt-v3.md`, section 5) is how
+verification: only a signature made strictly before `revoked_at` can still be
+judged on its own merits. A signature made at exactly `revoked_at` or later
+fails. The timestamp token (`attest-receipt-v3.md`, section 5) is how
 a recipient establishes that time.
 
 ## 6. Versioning
