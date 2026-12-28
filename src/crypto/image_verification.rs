@@ -235,21 +235,18 @@ impl ImageVerifier {
     async fn get_image_digest(&self, image: &str) -> Result<String> {
         // Try to get digest using docker/podman
         for runtime in &["docker", "podman"] {
-            if let Ok(output) = Command::new(runtime)
+            let Ok(output) = Command::new(runtime)
                 .args(["inspect", "--format", "{{.RepoDigests}}", image])
                 .output()
+            else {
+                continue;
+            };
+            if !output.status.success() {
+                continue;
+            }
+            if let Some(digest) = digest_from_repo_digests(&String::from_utf8_lossy(&output.stdout))
             {
-                if output.status.success() {
-                    let digest_output = String::from_utf8_lossy(&output.stdout);
-                    if !digest_output.trim().is_empty() && digest_output != "[]" {
-                        // Extract digest from format like [registry/image@sha256:abc123]
-                        if let Some(digest_part) = digest_output.split('@').nth(1) {
-                            if let Some(digest) = digest_part.split(']').next() {
-                                return Ok(digest.to_string());
-                            }
-                        }
-                    }
-                }
+                return Ok(digest);
             }
         }
 
@@ -315,39 +312,33 @@ impl ImageVerifier {
         };
 
         // Parse the JSON structure (cosign output format)
-        if let Some(signatures) = json_value.as_array() {
-            if signatures.is_empty() {
-                return Err(anyhow::anyhow!("No signatures found in cosign output"));
-            }
+        let Some(signatures) = json_value.as_array() else {
+            return Ok(sig_info);
+        };
+        let first_sig = signatures
+            .first()
+            .context("No signatures found in cosign output")?;
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or("").to_string();
 
-            if let Some(first_sig) = signatures.first() {
-                // Extract certificate information
-                if let Some(cert_info) = first_sig.get("optional") {
-                    if let Some(subject) = cert_info.get("Subject") {
-                        sig_info.subject = Some(subject.as_str().unwrap_or("").to_string());
-                        sig_info.signer = subject.as_str().unwrap_or("unknown").to_string();
-                    }
-
-                    if let Some(issuer) = cert_info.get("Issuer") {
-                        sig_info.oidc_issuer = Some(issuer.as_str().unwrap_or("").to_string());
-                    }
-                }
-
-                // Extract transparency log information
-                if let Some(bundle) = first_sig.get("bundle") {
-                    if let Some(payload) = bundle.get("Payload") {
-                        sig_info.transparency_log_entry =
-                            Some(payload.as_str().unwrap_or("").to_string());
-                    }
-                }
-
-                // Store additional metadata
-                sig_info.metadata.insert(
-                    "verification_time".to_string(),
-                    UtcTime::now().to_rfc3339_plus00(),
-                );
-            }
+        // Extract certificate information
+        let certificate = first_sig.get("optional");
+        if let Some(subject) = certificate.and_then(|cert| cert.get("Subject")) {
+            sig_info.subject = Some(text(subject));
+            sig_info.signer = subject.as_str().unwrap_or("unknown").to_string();
         }
+        sig_info.oidc_issuer = certificate.and_then(|cert| cert.get("Issuer")).map(text);
+
+        // Extract transparency log information
+        sig_info.transparency_log_entry = first_sig
+            .get("bundle")
+            .and_then(|bundle| bundle.get("Payload"))
+            .map(text);
+
+        // Store additional metadata
+        sig_info.metadata.insert(
+            "verification_time".to_string(),
+            UtcTime::now().to_rfc3339_plus00(),
+        );
 
         Ok(sig_info)
     }
@@ -379,6 +370,12 @@ impl ImageVerifier {
         self.config = config;
         Ok(())
     }
+}
+
+/// Extract the digest from a list like `[registry/image@sha256:abc123]`.
+fn digest_from_repo_digests(listing: &str) -> Option<String> {
+    let digest = listing.split('@').nth(1)?.split(']').next()?;
+    Some(digest.to_string())
 }
 
 /// Convenience function to verify a single image with default configuration

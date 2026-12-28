@@ -204,6 +204,16 @@ fn distinct_step_configurations_never_share_a_shape() {
     );
 }
 
+/// Every concatenation of exactly `n` of the given pieces.
+fn words_of(pieces: &[&str], n: usize) -> Vec<String> {
+    (0..n).fold(vec![String::new()], |prefixes, _| {
+        prefixes
+            .iter()
+            .flat_map(|prefix| pieces.iter().map(move |piece| format!("{prefix}{piece}")))
+            .collect()
+    })
+}
+
 /// The encoder itself must be injective, label included.
 ///
 /// A length prefix only works if it precedes what it measures. Writing the
@@ -231,20 +241,7 @@ fn no_pair_of_label_and_value_can_be_confused_for_another() {
     // And a sweep over the alphabet that makes such confusions possible:
     // the separator, digits, and the empty string.
     let pieces = ["a", ":", "0", "1", "2", ""];
-    let mut words: Vec<String> = Vec::new();
-    for n in 0..=3 {
-        let mut stack = vec![String::new()];
-        for _ in 0..n {
-            let mut next = Vec::new();
-            for prefix in &stack {
-                for piece in pieces {
-                    next.push(format!("{prefix}{piece}"));
-                }
-            }
-            stack = next;
-        }
-        words.extend(stack);
-    }
+    let mut words: Vec<String> = (0..=3).flat_map(|n| words_of(&pieces, n)).collect();
     words.sort();
     words.dedup();
 

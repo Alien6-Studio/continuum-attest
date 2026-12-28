@@ -1,5 +1,6 @@
 use super::{Pipeline, Step};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 pub struct ValidationError {
     pub step: Option<String>,
@@ -162,197 +163,55 @@ impl Pipeline {
     }
 
     fn validate_step_detailed(&self, step_name: &str, step: &Step, result: &mut ValidationResult) {
-        // Command validation
-        if step.run.trim().is_empty() {
-            result.add_error(
-                Some(step_name.to_string()),
-                Some("run".to_string()),
-                "Step has empty run command".to_string(),
-            );
-        } else {
-            // Check for potentially dangerous commands
-            let dangerous_commands = ["rm -rf", "format", "del /f", "sudo rm", "chmod 777"];
-            let run_lower = step.run.to_lowercase();
-            for dangerous in &dangerous_commands {
-                if run_lower.contains(dangerous) {
-                    result.add_warning(
-                        Some(step_name.to_string()),
-                        Some("run".to_string()),
-                        format!("Potentially dangerous command detected: {}", dangerous),
-                    );
-                }
-            }
-
-            // Check for hardcoded paths
-            if step.run.contains("/usr/") || step.run.contains("C:\\") {
-                result.add_warning(
-                    Some(step_name.to_string()),
-                    Some("run".to_string()),
-                    "Hardcoded system paths detected - consider using environment variables"
-                        .to_string(),
-                );
-            }
-        }
-
-        // Input/Output validation
-        for input in &step.inputs {
-            if input.is_absolute() {
-                result.add_error(
-                    Some(step_name.to_string()),
-                    Some("inputs".to_string()),
-                    format!("Absolute input path not allowed: {}", input.display()),
-                );
-            }
-        }
-
-        for output in &step.outputs {
-            if output.is_absolute() {
-                result.add_error(
-                    Some(step_name.to_string()),
-                    Some("outputs".to_string()),
-                    format!("Absolute output path not allowed: {}", output.display()),
-                );
-            }
-        }
-
-        // Environment variables validation
-        if let Some(env) = &step.env {
-            for (key, value) in env {
-                // Check for suspicious environment variables
-                if key.to_lowercase().contains("password") || key.to_lowercase().contains("secret")
-                {
-                    result.add_warning(
-                        Some(step_name.to_string()),
-                        Some("env".to_string()),
-                        format!("Sensitive environment variable name detected: {}", key),
-                    );
-                }
-
-                // Check for hardcoded sensitive values
-                if value.len() > 20
-                    && (value.chars().all(|c| c.is_alphanumeric())
-                        || value.starts_with("sk-")
-                        || value.starts_with("ghp_"))
-                {
-                    result.add_warning(
-                        Some(step_name.to_string()),
-                        Some("env".to_string()),
-                        format!(
-                            "Potential hardcoded secret in environment variable: {}",
-                            key
-                        ),
-                    );
-                }
-            }
-        }
-
-        // Timeout validation
-        if let Some(timeout) = step.timeout_secs {
-            if timeout > 86400 {
-                // 24 hours
-                result.add_warning(
-                    Some(step_name.to_string()),
-                    Some("timeout_secs".to_string()),
-                    "Very long timeout detected (>24 hours)".to_string(),
-                );
-            } else if timeout < 5 {
-                result.add_warning(
-                    Some(step_name.to_string()),
-                    Some("timeout_secs".to_string()),
-                    "Very short timeout detected (<5 seconds)".to_string(),
-                );
-            }
-        }
-
-        // Container image validation
-        if let Some(image) = &step.image {
-            if image == "latest" || image.ends_with(":latest") {
-                result.add_warning(
-                    Some(step_name.to_string()),
-                    Some("image".to_string()),
-                    "Using 'latest' tag is not recommended for reproducible builds".to_string(),
-                );
-            }
-
-            if !image.contains(':') {
-                result.add_info(
-                    Some(step_name.to_string()),
-                    Some("image".to_string()),
-                    "Consider specifying explicit image tag for reproducibility".to_string(),
-                );
-            }
-        }
+        check_run_command(step_name, step, result);
+        check_declared_paths(step_name, "inputs", "input", &step.inputs, result);
+        check_declared_paths(step_name, "outputs", "output", &step.outputs, result);
+        check_environment(step_name, step, result);
+        check_timeout(step_name, step, result);
+        check_image(step_name, step, result);
     }
 
     fn validate_dependencies_detailed(&self, result: &mut ValidationResult) {
-        // Check for unknown dependencies
         for (step_name, step) in &self.steps {
             if let Some(needs) = &step.needs {
-                for dep in needs {
-                    if !self.steps.contains_key(dep) {
-                        result.add_error(
-                            Some(step_name.to_string()),
-                            Some("needs".to_string()),
-                            format!("Step depends on unknown step: {}", dep),
-                        );
-                    }
-                }
-
-                // Check for self-dependency
-                if needs.contains(step_name) {
-                    result.add_error(
-                        Some(step_name.to_string()),
-                        Some("needs".to_string()),
-                        "Step cannot depend on itself".to_string(),
-                    );
-                }
-
-                // Check for excessive dependencies
-                if needs.len() > 10 {
-                    result.add_warning(
-                        Some(step_name.to_string()),
-                        Some("needs".to_string()),
-                        "Step has many dependencies - consider refactoring".to_string(),
-                    );
-                }
+                self.check_needs(step_name, needs, result);
             }
         }
 
         // Analyze DAG structure
         if let Ok(dag) = super::dag::ExecutionDAG::build(self) {
-            let analysis = dag.analyze();
+            check_structure(&dag.analyze(), result);
+        }
+    }
 
-            if analysis.max_depth > 20 {
-                result.add_warning(
-                    None,
-                    Some("structure".to_string()),
-                    format!(
-                        "Very deep pipeline ({} levels) - consider parallelization",
-                        analysis.max_depth
-                    ),
+    fn check_needs(&self, step_name: &str, needs: &[String], result: &mut ValidationResult) {
+        // Check for unknown dependencies
+        for dep in needs {
+            if !self.steps.contains_key(dep) {
+                result.add_error(
+                    Some(step_name.to_string()),
+                    Some("needs".to_string()),
+                    format!("Step depends on unknown step: {}", dep),
                 );
             }
+        }
 
-            if analysis.is_linear && analysis.total_nodes > 5 {
-                result.add_info(None, Some("structure".to_string()), 
-                    "Linear pipeline detected - consider adding parallelization for better performance".to_string());
-            }
+        // Check for self-dependency
+        if needs.iter().any(|dep| dep == step_name) {
+            result.add_error(
+                Some(step_name.to_string()),
+                Some("needs".to_string()),
+                "Step cannot depend on itself".to_string(),
+            );
+        }
 
-            // Report parallelization opportunities
-            let parallel_count: usize = analysis
-                .parallelizable_groups
-                .iter()
-                .filter(|group| group.len() > 1)
-                .map(|group| group.len())
-                .sum();
-
-            if parallel_count > 0 {
-                result.add_info(
-                    None,
-                    Some("parallelization".to_string()),
-                    format!("{} steps can be parallelized", parallel_count),
-                );
-            }
+        // Check for excessive dependencies
+        if needs.len() > 10 {
+            result.add_warning(
+                Some(step_name.to_string()),
+                Some("needs".to_string()),
+                "Step has many dependencies - consider refactoring".to_string(),
+            );
         }
     }
 
@@ -465,32 +324,7 @@ impl Pipeline {
                     .entry(&attestation.attestation_type)
                     .or_insert(0) += 1;
 
-                // Validate reproducibility settings
-                if attestation.reproducible && step.run.contains("date") {
-                    result.add_warning(
-                        Some(step_name.to_string()),
-                        Some("attestation".to_string()),
-                        "Step marked as reproducible but uses date command".to_string(),
-                    );
-                }
-
-                // Validate SLSA generation
-                if attestation.generate_slsa && step.outputs.is_empty() {
-                    result.add_warning(
-                        Some(step_name.to_string()),
-                        Some("attestation".to_string()),
-                        "SLSA generation enabled but no outputs declared".to_string(),
-                    );
-                }
-
-                // Check for missing attestation types
-                if attestation.attestation_type.is_empty() {
-                    result.add_error(
-                        Some(step_name.to_string()),
-                        Some("attestation.type".to_string()),
-                        "Attestation type is required".to_string(),
-                    );
-                }
+                check_step_attestation(step_name, step, attestation, result);
             } else if config.sign_all_steps {
                 result.add_info(
                     Some(step_name.to_string()),
@@ -510,5 +344,196 @@ impl Pipeline {
                 );
             }
         }
+    }
+}
+
+fn check_run_command(step_name: &str, step: &Step, result: &mut ValidationResult) {
+    if step.run.trim().is_empty() {
+        result.add_error(
+            Some(step_name.to_string()),
+            Some("run".to_string()),
+            "Step has empty run command".to_string(),
+        );
+        return;
+    }
+
+    // Check for potentially dangerous commands
+    let dangerous_commands = ["rm -rf", "format", "del /f", "sudo rm", "chmod 777"];
+    let run_lower = step.run.to_lowercase();
+    for dangerous in &dangerous_commands {
+        if run_lower.contains(dangerous) {
+            result.add_warning(
+                Some(step_name.to_string()),
+                Some("run".to_string()),
+                format!("Potentially dangerous command detected: {}", dangerous),
+            );
+        }
+    }
+
+    // Check for hardcoded paths
+    if step.run.contains("/usr/") || step.run.contains("C:\\") {
+        result.add_warning(
+            Some(step_name.to_string()),
+            Some("run".to_string()),
+            "Hardcoded system paths detected - consider using environment variables".to_string(),
+        );
+    }
+}
+
+fn check_declared_paths(
+    step_name: &str,
+    field: &str,
+    kind: &str,
+    paths: &[PathBuf],
+    result: &mut ValidationResult,
+) {
+    for path in paths {
+        if path.is_absolute() {
+            result.add_error(
+                Some(step_name.to_string()),
+                Some(field.to_string()),
+                format!("Absolute {} path not allowed: {}", kind, path.display()),
+            );
+        }
+    }
+}
+
+fn check_environment(step_name: &str, step: &Step, result: &mut ValidationResult) {
+    for (key, value) in step.env.iter().flatten() {
+        // Check for suspicious environment variables
+        let name = key.to_lowercase();
+        if name.contains("password") || name.contains("secret") {
+            result.add_warning(
+                Some(step_name.to_string()),
+                Some("env".to_string()),
+                format!("Sensitive environment variable name detected: {}", key),
+            );
+        }
+
+        // Check for hardcoded sensitive values
+        if looks_like_secret(value) {
+            result.add_warning(
+                Some(step_name.to_string()),
+                Some("env".to_string()),
+                format!(
+                    "Potential hardcoded secret in environment variable: {}",
+                    key
+                ),
+            );
+        }
+    }
+}
+
+fn looks_like_secret(value: &str) -> bool {
+    value.len() > 20
+        && (value.chars().all(|c| c.is_alphanumeric())
+            || value.starts_with("sk-")
+            || value.starts_with("ghp_"))
+}
+
+fn check_timeout(step_name: &str, step: &Step, result: &mut ValidationResult) {
+    let message = match step.timeout_secs {
+        // 24 hours
+        Some(timeout) if timeout > 86400 => "Very long timeout detected (>24 hours)",
+        Some(timeout) if timeout < 5 => "Very short timeout detected (<5 seconds)",
+        _ => return,
+    };
+    result.add_warning(
+        Some(step_name.to_string()),
+        Some("timeout_secs".to_string()),
+        message.to_string(),
+    );
+}
+
+fn check_image(step_name: &str, step: &Step, result: &mut ValidationResult) {
+    let Some(image) = &step.image else {
+        return;
+    };
+    if image == "latest" || image.ends_with(":latest") {
+        result.add_warning(
+            Some(step_name.to_string()),
+            Some("image".to_string()),
+            "Using 'latest' tag is not recommended for reproducible builds".to_string(),
+        );
+    }
+
+    if !image.contains(':') {
+        result.add_info(
+            Some(step_name.to_string()),
+            Some("image".to_string()),
+            "Consider specifying explicit image tag for reproducibility".to_string(),
+        );
+    }
+}
+
+fn check_structure(analysis: &super::dag::DAGAnalysis, result: &mut ValidationResult) {
+    if analysis.max_depth > 20 {
+        result.add_warning(
+            None,
+            Some("structure".to_string()),
+            format!(
+                "Very deep pipeline ({} levels) - consider parallelization",
+                analysis.max_depth
+            ),
+        );
+    }
+
+    if analysis.is_linear && analysis.total_nodes > 5 {
+        result.add_info(
+            None,
+            Some("structure".to_string()),
+            "Linear pipeline detected - consider adding parallelization for better performance"
+                .to_string(),
+        );
+    }
+
+    // Report parallelization opportunities
+    let parallel_count: usize = analysis
+        .parallelizable_groups
+        .iter()
+        .filter(|group| group.len() > 1)
+        .map(|group| group.len())
+        .sum();
+
+    if parallel_count > 0 {
+        result.add_info(
+            None,
+            Some("parallelization".to_string()),
+            format!("{} steps can be parallelized", parallel_count),
+        );
+    }
+}
+
+fn check_step_attestation(
+    step_name: &str,
+    step: &Step,
+    attestation: &super::step::StepAttestation,
+    result: &mut ValidationResult,
+) {
+    // Validate reproducibility settings
+    if attestation.reproducible && step.run.contains("date") {
+        result.add_warning(
+            Some(step_name.to_string()),
+            Some("attestation".to_string()),
+            "Step marked as reproducible but uses date command".to_string(),
+        );
+    }
+
+    // Validate SLSA generation
+    if attestation.generate_slsa && step.outputs.is_empty() {
+        result.add_warning(
+            Some(step_name.to_string()),
+            Some("attestation".to_string()),
+            "SLSA generation enabled but no outputs declared".to_string(),
+        );
+    }
+
+    // Check for missing attestation types
+    if attestation.attestation_type.is_empty() {
+        result.add_error(
+            Some(step_name.to_string()),
+            Some("attestation.type".to_string()),
+            "Attestation type is required".to_string(),
+        );
     }
 }

@@ -277,36 +277,30 @@ impl ExecutionDAG {
 
     /// Find groups of steps that can be executed in parallel
     fn find_parallelizable_groups(&self) -> Vec<Vec<String>> {
+        let Ok(sorted_nodes) = self.topological_sort() else {
+            return Vec::new();
+        };
+        let mut remaining_nodes: HashSet<String> = sorted_nodes.into_iter().collect();
         let mut groups = Vec::new();
 
-        if let Ok(sorted_nodes) = self.topological_sort() {
-            let mut remaining_nodes: HashSet<String> = sorted_nodes.into_iter().collect();
-
-            while !remaining_nodes.is_empty() {
-                let mut current_group = Vec::new();
-                let mut to_remove = Vec::new();
-
-                for node in &remaining_nodes {
-                    let dependencies = self.get_dependencies(node);
-
-                    // Check if all dependencies are already processed
-                    if dependencies
+        while !remaining_nodes.is_empty() {
+            // Every node whose dependencies are all already processed
+            let current_group: Vec<String> = remaining_nodes
+                .iter()
+                .filter(|node| {
+                    self.get_dependencies(node)
                         .iter()
                         .all(|dep| !remaining_nodes.contains(dep))
-                    {
-                        current_group.push(node.clone());
-                        to_remove.push(node.clone());
-                    }
-                }
-
-                for node in to_remove {
-                    remaining_nodes.remove(&node);
-                }
-
-                if !current_group.is_empty() {
-                    groups.push(current_group);
-                }
+                })
+                .cloned()
+                .collect();
+            if current_group.is_empty() {
+                break;
             }
+            for node in &current_group {
+                remaining_nodes.remove(node);
+            }
+            groups.push(current_group);
         }
 
         groups
