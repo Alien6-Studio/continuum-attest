@@ -334,9 +334,9 @@ new = s.replace(old, """        let start_time = Instant::now();
 
 mutate "declared inputs are unwritable while the step runs" src/executor/mod.rs \
   security_invariants forging_a_declared_input_from_inside_the_step_is_refused \
-  'old = "let guard = InputGuard::hold(&workspace, &step.inputs)?;"
+  'old = "let guard = InputGuard::hold(workspace, &step.inputs)?;"
 assert s.count(old) == 1, "input guard moved"
-new = s.replace(old, "let guard = InputGuard::hold(&workspace, &[])?;")'
+new = s.replace(old, "let guard = InputGuard::hold(workspace, &[])?;")'
 
 mutate "a symlink's target must be declared" src/hashing.rs \
   security_invariants forging_an_input_through_a_symlink_to_an_undeclared_file_is_refused \

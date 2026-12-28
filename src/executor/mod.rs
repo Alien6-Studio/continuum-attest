@@ -78,6 +78,118 @@ struct InputsHeld {
     guard_applied: bool,
 }
 
+impl InputsHeld {
+    /// Declared inputs. A capsule mounts them read-only and the runtime
+    /// refuses the write, whatever the step runs as: that is enforced. A
+    /// local step gets its inputs' write bits dropped, which refuses a
+    /// plain write but not a step that puts the bits back, changes the
+    /// file and restores it before it ends; the re-hash afterwards sees
+    /// nothing. So the row says not enforced outside a capsule, and says
+    /// why, rather than naming a guard as a guarantee.
+    fn control(&self) -> crate::sandbox::IsolationControl {
+        use crate::sandbox::ControlStatus;
+        let (status, detail) = if self.executed == 0 {
+            (
+                ControlStatus::NotEnforced,
+                "no step executed (every step was a cache hit)".to_string(),
+            )
+        } else if self.in_capsule == self.executed {
+            (
+                ControlStatus::Enforced,
+                "every step ran in a capsule with its declared inputs mounted read-only from a \
+                 snapshot taken at hashing time: the runtime refuses writes from inside, and a \
+                 change on the host during the step never reaches the step's view"
+                    .to_string(),
+            )
+        } else if self.guard_applied {
+            (
+                ControlStatus::NotEnforced,
+                format!(
+                    "write bits dropped on declared inputs while each step ran, which refuses a \
+                     plain write but not a step that restores the bits, changes a file and puts \
+                     it back before it ends; changes still present after the step are detected \
+                     by re-hashing, changes undone before it ends are not. Only a capsule \
+                     enforces this ({} of {} steps ran in one)",
+                    self.in_capsule, self.executed
+                ),
+            )
+        } else if cfg!(unix) {
+            (
+                ControlStatus::NotEnforced,
+                "running as root, permission bits do not bind; changes to declared inputs are \
+                 detected by re-hashing after the step, not prevented"
+                    .to_string(),
+            )
+        } else {
+            (
+                ControlStatus::NotAvailable,
+                "no read-only view on this platform; changes to declared inputs are detected by \
+                 re-hashing after the step, not prevented"
+                    .to_string(),
+            )
+        };
+        crate::sandbox::IsolationControl {
+            name: "inputs".to_string(),
+            status,
+            detail,
+        }
+    }
+}
+
+/// A step with everything settled that has to be settled before it runs.
+struct PreparedStep {
+    started: Instant,
+    /// How long resolving the environment and the capsule took.
+    preparation: std::time::Duration,
+    env: HashMap<String, String>,
+    capsule: Option<crate::capsule::CapsuleManifest>,
+    workspace: std::path::PathBuf,
+    shape: String,
+    content_hash: String,
+    input_hash: String,
+}
+
+/// The steps as declared, in name order.
+fn declared_steps(pipeline: &Pipeline) -> Vec<crate::storage::StepProvenance> {
+    let mut steps: Vec<_> = pipeline
+        .steps
+        .iter()
+        .map(|(name, step)| {
+            crate::provenance::step(
+                name,
+                &step.run,
+                step.needs.as_deref().unwrap_or(&[]),
+                &step.inputs,
+                &step.outputs,
+            )
+        })
+        .collect();
+    steps.sort_by(|a, b| a.name.cmp(&b.name));
+    steps
+}
+
+/// The first of a step's dependencies that did not succeed.
+fn failed_dependency<'s>(
+    step: &'s crate::pipeline::Step,
+    unsuccessful: &std::collections::HashSet<String>,
+) -> Option<&'s String> {
+    step.needs
+        .as_ref()?
+        .iter()
+        .find(|dep| unsuccessful.contains(*dep))
+}
+
+fn load_step_capsule(
+    step: &crate::pipeline::Step,
+) -> Result<Option<crate::capsule::CapsuleManifest>> {
+    let Some(name) = step.capsule.as_deref() else {
+        return Ok(None);
+    };
+    crate::capsule::validate_input_paths(&step.inputs)?;
+    let workspace = std::env::current_dir()?;
+    crate::capsule::load(&workspace, name).map(Some)
+}
+
 /// A copy of a step's declared inputs, taken at hashing time and hashed
 /// again to prove it is the state the receipt describes. Kept outside
 /// the writable workspace so a step cannot change it through another
@@ -576,27 +688,13 @@ impl<'a> Executor<'a> {
                     .as_ref()
                     .is_some_and(|s| s.deterministic_time && s.fixed_timestamp.is_some()),
         );
-        provenance.steps = pipeline
-            .steps
-            .iter()
-            .map(|(name, step)| {
-                crate::provenance::step(
-                    name,
-                    &step.run,
-                    step.needs.as_deref().unwrap_or(&[]),
-                    &step.inputs,
-                    &step.outputs,
-                )
-            })
-            .collect();
-        provenance.steps.sort_by(|a, b| a.name.cmp(&b.name));
+        provenance.steps = declared_steps(pipeline);
 
         // Build DAG for execution order
         let dag = ExecutionDAG::build(pipeline)?;
         let execution_order = dag.topological_sort()?;
 
         let mut step_results = Vec::new();
-        let mut completed_steps = std::collections::HashSet::new();
         // Steps whose command failed, or that were skipped because a
         // dependency did not succeed. Dependents of either must not run:
         // their declared inputs may not exist, and executing them would
@@ -613,210 +711,43 @@ impl<'a> Executor<'a> {
                 .get(&step_name)
                 .context("Step not found in pipeline")?;
 
-            if let Some(needs) = &step.needs {
-                if let Some(dep) = needs.iter().find(|dep| unsuccessful_steps.contains(*dep)) {
-                    tracing::warn!(
-                        "Skipping step '{}': dependency '{}' did not succeed",
-                        step_name,
-                        dep
-                    );
-                    unsuccessful_steps.insert(step_name.clone());
-                    completed_steps.insert(step_name);
-                    continue;
-                }
-            }
-
-            // Wait for dependencies to complete
-            if let Some(needs) = &step.needs {
-                for dep in needs {
-                    while !completed_steps.contains(dep) {
-                        tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
-                    }
-                }
+            if let Some(dep) = failed_dependency(step, &unsuccessful_steps) {
+                tracing::warn!(
+                    "Skipping step '{}': dependency '{}' did not succeed",
+                    step_name,
+                    dep
+                );
+                unsuccessful_steps.insert(step_name);
+                continue;
             }
 
             tracing::info!("Processing step: {}", step_name);
+            let prepared = self.prepare_step(pipeline, &step_name, step)?;
 
-            let step_start = Instant::now();
-
-            // Prepare environment variables
-            // The pipeline stores env in an ordered map so that its hash is
-            // canonical; execution only needs a lookup table.
-            let mut env: HashMap<String, String> = pipeline.env.clone().into_iter().collect();
-            if let Some(step_env) = &step.env {
-                env.extend(step_env.clone());
-            }
-            env.insert("ATTEST_STEP_NAME".to_string(), step_name.to_string());
-            env.insert(
-                "ATTEST_DETERMINISTIC".to_string(),
-                self.config.deterministic.to_string(),
-            );
-
-            // Apply mode-specific environment variables
-            env.extend(self.apply_mode_optimizations());
-
-            // Hermetic mode: normalized vars override anything declared.
-            if self.config.hermetic_env {
-                for (key, value) in HERMETIC_ENV {
-                    env.insert(key.to_string(), value.to_string());
+            let step_result = match self.replayable_result(&step_name, step, &prepared)? {
+                Some(result) => {
+                    tracing::info!("Cache hit for step: {}", step_name);
+                    StepResult {
+                        cache_hit: true,
+                        ..result
+                    }
                 }
-            }
-
-            // Capsule steps: load and validate the manifest up
-            // front, record its hash in the receipt, and fold it into the
-            // cache key via the environment so a capsule change is a miss.
-            let capsule = step
-                .capsule
-                .as_deref()
-                .map(|name| {
-                    crate::capsule::validate_input_paths(&step.inputs)?;
-                    let workspace = std::env::current_dir()?;
-                    crate::capsule::load(&workspace, name)
-                })
-                .transpose()?;
-            let capsule_hash = capsule
-                .as_ref()
-                .and_then(|manifest| manifest.capsule_hash.clone());
-            if let Some(hash) = &capsule_hash {
-                env.insert("ATTEST_CAPSULE_HASH".to_string(), hash.clone());
-            }
-
-            let duration = step_start.elapsed();
-
-            // Check cache before execution. The key is derived from the
-            // canonical manifest input hash, so a missing declared input
-            // fails the run here instead of being silently skipped.
-            let workspace = std::env::current_dir()?;
-            // The step's shape, so that changing where or how it runs is a
-            // cache miss rather than someone else's result.
-            let step_shape = step.execution_shape();
-            let content_hash = self.storage.compute_content_hash(
-                &workspace,
-                &step_name,
-                &step.run,
-                &step.inputs,
-                &env,
-                &step_shape,
-            )?;
-
-            // The receipt's input hash has to describe the inputs the step
-            // *read*, so it is computed here, before anything runs. Taking
-            // it afterwards let a step read a file, produce its result, then
-            // rewrite that file: the receipt attested the rewritten version
-            // and verification passed on an artifact built from the old one.
-            let input_hash = self.compute_input_hash(&step_name, step)?;
-
-            // `cache: false` steps neither consult nor populate the cache.
-            let cached_entry = if step.cache {
-                self.storage.get_cached_entry(&content_hash)?
-            } else {
-                None
+                None => {
+                    tracing::info!("Cache miss for step: {}, executing...", step_name);
+                    let (result, artifacts) =
+                        self.run_prepared_step(&step_name, step, &prepared).await?;
+                    provenance.artifacts.extend(artifacts);
+                    result
+                }
             };
-
-            let cached_entry = cached_entry
-                .filter(|entry| outputs_still_match(&workspace, &step_name, step, entry));
-
-            let (step_result, cache_hit) = if let Some(cached_entry) = cached_entry {
-                tracing::info!("Cache hit for step: {}", step_name);
-                (cached_entry.result, true)
-            } else {
-                tracing::info!("Cache miss for step: {}, executing...", step_name);
-                // The declared inputs are what the receipt will say the
-                // step read. For as long as the step runs they are not
-                // writable through the filesystem: a step that tries to
-                // rewrite one fails at the write, instead of the receipt
-                // failing afterwards to describe what was built.
-                let guard = InputGuard::hold(&workspace, &step.inputs)?;
-                self.inputs_held.executed += 1;
-                self.inputs_held.guard_applied = (self.inputs_held.executed == 1
-                    || self.inputs_held.guard_applied)
-                    && guard.enforced();
-                if capsule.is_some() {
-                    self.inputs_held.in_capsule += 1;
-                }
-                let execution_result = if let Some(manifest) = &capsule {
-                    Self::execute_step_in_capsule(
-                        manifest,
-                        &step_name,
-                        step,
-                        &workspace,
-                        &input_hash,
-                    )
-                } else {
-                    self.execute_step(&step_name, step, &env).await
-                };
-                drop(guard);
-                let execution_result = execution_result?;
-
-                // A step that rewrites its own declared input leaves the
-                // receipt unable to describe the build honestly: the hash
-                // recorded is of bytes the step never read. Refuse rather
-                // than sign a receipt that cannot be reproduced.
-                let inputs_after = self.compute_input_hash(&step_name, step)?;
-                if inputs_after != input_hash {
-                    anyhow::bail!(
-                        "step '{}' modified its own declared inputs while running \
-                         (before {}, after {}); the receipt could not describe what was built",
-                        step_name,
-                        input_hash,
-                        inputs_after
-                    );
-                }
-
-                let (output_hash, artifacts) =
-                    crate::hashing::outputs_with_artifacts(&workspace, &step_name, &step.outputs)?;
-                provenance.artifacts.extend(artifacts);
-                let step_result = StepResult {
-                    name: step_name.clone(),
-                    input_hash: input_hash.clone(),
-                    output_hash,
-                    duration_secs: step_start.elapsed().as_secs(),
-                    exit_code: execution_result.exit_code,
-                    cache_hit: false,
-                    stdout: execution_result.stdout,
-                    stderr: execution_result.stderr,
-                    capsule_hash: capsule_hash.clone(),
-                };
-
-                // Only successful results are cached: a
-                // cached failure would be replayed on every later run
-                // with the same inputs, turning a transient failure
-                // into a persistent one.
-                if step.cache && step_result.exit_code == 0 {
-                    let cache_entry = self.storage.create_cache_entry(
-                        &workspace,
-                        &step_name,
-                        &step.run,
-                        step.inputs.clone(),
-                        step.outputs.clone(),
-                        &env,
-                        step_result.clone(),
-                        step.needs.clone().unwrap_or_default(),
-                        &step_shape,
-                    )?;
-
-                    self.storage.cache_entry(&cache_entry)?;
-                    tracing::info!(
-                        "Cached result for step: {} with hash: {}",
-                        step_name,
-                        content_hash
-                    );
-                }
-
-                (step_result, false)
-            };
-
-            let mut final_step_result = step_result;
-            final_step_result.cache_hit = cache_hit;
 
             // Log mode-specific metrics
-            self.log_mode_metrics(&step_name, duration, cache_hit);
+            self.log_mode_metrics(&step_name, prepared.preparation, step_result.cache_hit);
 
-            if final_step_result.exit_code != 0 {
-                unsuccessful_steps.insert(step_name.clone());
+            if step_result.exit_code != 0 {
+                unsuccessful_steps.insert(step_name);
             }
-            step_results.push(final_step_result);
-            completed_steps.insert(step_name);
+            step_results.push(step_result);
         }
 
         // Every project command has completed. Only now does the signing
@@ -837,68 +768,7 @@ impl<'a> Executor<'a> {
         // What this run can claim about isolation: derived from the sandbox
         // that ran the steps, or the absence of one, never from the mode's
         // name. Capsule steps are listed apart, under their own controls.
-        let mut isolation = match &self.sandbox {
-            Some(sandbox) => sandbox.isolation_report(self.config.hermetic_env),
-            None => crate::sandbox::unisolated_report(self.config.hermetic_env),
-        };
-        isolation.capsule_steps = step_results
-            .iter()
-            .filter(|s| s.capsule_hash.is_some())
-            .map(|s| s.name.clone())
-            .collect();
-        // Declared inputs. A capsule mounts them read-only and the runtime
-        // refuses the write, whatever the step runs as: that is enforced. A
-        // local step gets its inputs' write bits dropped, which refuses a
-        // plain write but not a step that puts the bits back, changes the
-        // file and restores it before it ends; the re-hash afterwards sees
-        // nothing. So the row says not enforced outside a capsule, and says
-        // why, rather than naming a guard as a guarantee.
-        let held = &self.inputs_held;
-        let (status, detail) = if held.executed == 0 {
-            (
-                crate::sandbox::ControlStatus::NotEnforced,
-                "no step executed (every step was a cache hit)".to_string(),
-            )
-        } else if held.in_capsule == held.executed {
-            (
-                crate::sandbox::ControlStatus::Enforced,
-                "every step ran in a capsule with its declared inputs mounted read-only from a \
-                 snapshot taken at hashing time: the runtime refuses writes from inside, and a \
-                 change on the host during the step never reaches the step's view"
-                    .to_string(),
-            )
-        } else if held.guard_applied {
-            (
-                crate::sandbox::ControlStatus::NotEnforced,
-                format!(
-                    "write bits dropped on declared inputs while each step ran, which refuses a \
-                     plain write but not a step that restores the bits, changes a file and puts \
-                     it back before it ends; changes still present after the step are detected \
-                     by re-hashing, changes undone before it ends are not. Only a capsule \
-                     enforces this ({} of {} steps ran in one)",
-                    held.in_capsule, held.executed
-                ),
-            )
-        } else if cfg!(unix) {
-            (
-                crate::sandbox::ControlStatus::NotEnforced,
-                "running as root, permission bits do not bind; changes to declared inputs are \
-                 detected by re-hashing after the step, not prevented"
-                    .to_string(),
-            )
-        } else {
-            (
-                crate::sandbox::ControlStatus::NotAvailable,
-                "no read-only view on this platform; changes to declared inputs are detected by \
-                 re-hashing after the step, not prevented"
-                    .to_string(),
-            )
-        };
-        isolation.controls.push(crate::sandbox::IsolationControl {
-            name: "inputs".to_string(),
-            status,
-            detail,
-        });
+        let isolation = self.isolation_report(&step_results);
 
         let mut receipt = Receipt {
             schema_version: Some(crate::storage::RECEIPT_SCHEMA_VERSION),
@@ -923,6 +793,237 @@ impl<'a> Executor<'a> {
         }
 
         Ok(receipt)
+    }
+
+    /// Everything a step needs settled before it can run or be replayed:
+    /// its environment, its capsule, its cache key and its input hash.
+    fn prepare_step(
+        &self,
+        pipeline: &Pipeline,
+        step_name: &str,
+        step: &crate::pipeline::Step,
+    ) -> Result<PreparedStep> {
+        let started = Instant::now();
+        let mut env = self.step_env(pipeline, step_name, step);
+
+        // Capsule steps: load and validate the manifest up
+        // front, record its hash in the receipt, and fold it into the
+        // cache key via the environment so a capsule change is a miss.
+        let capsule = load_step_capsule(step)?;
+        if let Some(hash) = capsule.as_ref().and_then(|c| c.capsule_hash.as_ref()) {
+            env.insert("ATTEST_CAPSULE_HASH".to_string(), hash.clone());
+        }
+        let preparation = started.elapsed();
+
+        // Check cache before execution. The key is derived from the
+        // canonical manifest input hash, so a missing declared input
+        // fails the run here instead of being silently skipped.
+        let workspace = std::env::current_dir()?;
+        // The step's shape, so that changing where or how it runs is a
+        // cache miss rather than someone else's result.
+        let shape = step.execution_shape();
+        let content_hash = self.storage.compute_content_hash(
+            &workspace,
+            step_name,
+            &step.run,
+            &step.inputs,
+            &env,
+            &shape,
+        )?;
+
+        // The receipt's input hash has to describe the inputs the step
+        // *read*, so it is computed here, before anything runs. Taking
+        // it afterwards let a step read a file, produce its result, then
+        // rewrite that file: the receipt attested the rewritten version
+        // and verification passed on an artifact built from the old one.
+        let input_hash = self.compute_input_hash(step_name, step)?;
+
+        Ok(PreparedStep {
+            started,
+            preparation,
+            env,
+            capsule,
+            workspace,
+            shape,
+            content_hash,
+            input_hash,
+        })
+    }
+
+    /// The environment a step runs with.
+    fn step_env(
+        &self,
+        pipeline: &Pipeline,
+        step_name: &str,
+        step: &crate::pipeline::Step,
+    ) -> HashMap<String, String> {
+        // The pipeline stores env in an ordered map so that its hash is
+        // canonical; execution only needs a lookup table.
+        let mut env: HashMap<String, String> = pipeline.env.clone().into_iter().collect();
+        if let Some(step_env) = &step.env {
+            env.extend(step_env.clone());
+        }
+        env.insert("ATTEST_STEP_NAME".to_string(), step_name.to_string());
+        env.insert(
+            "ATTEST_DETERMINISTIC".to_string(),
+            self.config.deterministic.to_string(),
+        );
+
+        // Apply mode-specific environment variables
+        env.extend(self.apply_mode_optimizations());
+
+        // Hermetic mode: normalized vars override anything declared.
+        if self.config.hermetic_env {
+            env.extend(HERMETIC_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
+        }
+        env
+    }
+
+    /// The cached result that stands for this step, if there is one.
+    /// `cache: false` steps neither consult nor populate the cache.
+    fn replayable_result(
+        &self,
+        step_name: &str,
+        step: &crate::pipeline::Step,
+        prepared: &PreparedStep,
+    ) -> Result<Option<StepResult>> {
+        if !step.cache {
+            return Ok(None);
+        }
+        Ok(self
+            .storage
+            .get_cached_entry(&prepared.content_hash)?
+            .filter(|entry| outputs_still_match(&prepared.workspace, step_name, step, entry))
+            .map(|entry| entry.result))
+    }
+
+    /// Execute a step, hold it to its declared inputs, hash what it
+    /// produced and cache the result if it succeeded.
+    async fn run_prepared_step(
+        &mut self,
+        step_name: &str,
+        step: &crate::pipeline::Step,
+        prepared: &PreparedStep,
+    ) -> Result<(StepResult, Vec<crate::storage::ArtifactInfo>)> {
+        let input_hash = prepared.input_hash.as_str();
+        let execution_result = self.execute_guarded(step_name, step, prepared).await?;
+
+        // A step that rewrites its own declared input leaves the
+        // receipt unable to describe the build honestly: the hash
+        // recorded is of bytes the step never read. Refuse rather
+        // than sign a receipt that cannot be reproduced.
+        let inputs_after = self.compute_input_hash(step_name, step)?;
+        if inputs_after != input_hash {
+            anyhow::bail!(
+                "step '{}' modified its own declared inputs while running \
+                 (before {}, after {}); the receipt could not describe what was built",
+                step_name,
+                input_hash,
+                inputs_after
+            );
+        }
+
+        let (output_hash, artifacts) =
+            crate::hashing::outputs_with_artifacts(&prepared.workspace, step_name, &step.outputs)?;
+        let step_result = StepResult {
+            name: step_name.to_string(),
+            input_hash: input_hash.to_string(),
+            output_hash,
+            duration_secs: prepared.started.elapsed().as_secs(),
+            exit_code: execution_result.exit_code,
+            cache_hit: false,
+            stdout: execution_result.stdout,
+            stderr: execution_result.stderr,
+            capsule_hash: prepared
+                .capsule
+                .as_ref()
+                .and_then(|manifest| manifest.capsule_hash.clone()),
+        };
+
+        // Only successful results are cached: a
+        // cached failure would be replayed on every later run
+        // with the same inputs, turning a transient failure
+        // into a persistent one.
+        if step.cache && step_result.exit_code == 0 {
+            self.cache_result(step_name, step, prepared, &step_result)?;
+        }
+        Ok((step_result, artifacts))
+    }
+
+    /// Execute a step, in its capsule if it has one, with its declared
+    /// inputs held for as long as it runs.
+    async fn execute_guarded(
+        &mut self,
+        step_name: &str,
+        step: &crate::pipeline::Step,
+        prepared: &PreparedStep,
+    ) -> Result<crate::sandbox::SandboxResult> {
+        let workspace = prepared.workspace.as_path();
+        // The declared inputs are what the receipt will say the
+        // step read. For as long as the step runs they are not
+        // writable through the filesystem: a step that tries to
+        // rewrite one fails at the write, instead of the receipt
+        // failing afterwards to describe what was built.
+        let guard = InputGuard::hold(workspace, &step.inputs)?;
+        self.inputs_held.executed += 1;
+        self.inputs_held.guard_applied =
+            (self.inputs_held.executed == 1 || self.inputs_held.guard_applied) && guard.enforced();
+        let result = if let Some(manifest) = &prepared.capsule {
+            self.inputs_held.in_capsule += 1;
+            Self::execute_step_in_capsule(
+                manifest,
+                step_name,
+                step,
+                workspace,
+                &prepared.input_hash,
+            )
+        } else {
+            self.execute_step(step_name, step, &prepared.env).await
+        };
+        drop(guard);
+        result
+    }
+
+    fn cache_result(
+        &self,
+        step_name: &str,
+        step: &crate::pipeline::Step,
+        prepared: &PreparedStep,
+        result: &StepResult,
+    ) -> Result<()> {
+        let cache_entry = self.storage.create_cache_entry(
+            &prepared.workspace,
+            step_name,
+            &step.run,
+            step.inputs.clone(),
+            step.outputs.clone(),
+            &prepared.env,
+            result.clone(),
+            step.needs.clone().unwrap_or_default(),
+            &prepared.shape,
+        )?;
+        self.storage.cache_entry(&cache_entry)?;
+        tracing::info!(
+            "Cached result for step: {} with hash: {}",
+            step_name,
+            prepared.content_hash
+        );
+        Ok(())
+    }
+
+    /// The receipt's isolation block for the steps that ran.
+    fn isolation_report(&self, step_results: &[StepResult]) -> crate::sandbox::IsolationReport {
+        let mut isolation = match &self.sandbox {
+            Some(sandbox) => sandbox.isolation_report(self.config.hermetic_env),
+            None => crate::sandbox::unisolated_report(self.config.hermetic_env),
+        };
+        isolation.capsule_steps = step_results
+            .iter()
+            .filter(|s| s.capsule_hash.is_some())
+            .map(|s| s.name.clone())
+            .collect();
+        isolation.controls.push(self.inputs_held.control());
+        isolation
     }
 
     /// Write one ledger event per executed step and return their ids plus
@@ -1092,50 +1193,57 @@ impl<'a> Executor<'a> {
                 .execute_with_timeout(command, &args, env, working_dir, timeout)
                 .await
         } else {
-            // Direct execution without sandbox
-            let (program, args) = if cfg!(target_os = "windows") {
-                ("cmd", ["/C", step.run.as_str()])
-            } else {
-                ("sh", ["-c", step.run.as_str()])
-            };
-            let mut command = std::process::Command::new(program);
-            command.args(args);
-            if let Some(dir) = working_dir {
-                // A relative working_dir is resolved against the workspace
-                // root (the attest process cwd). Declared inputs/outputs are
-                // always workspace-root-relative, independent of working_dir.
-                let dir = std::env::current_dir()?.join(dir);
-                if !dir.is_dir() {
-                    anyhow::bail!(
-                        "working_dir '{}' does not exist or is not a directory",
-                        dir.display()
-                    );
-                }
-                command.current_dir(dir);
-            }
-            if self.config.hermetic_env {
-                // Ambient env must not leak into the build; keep only PATH
-                // (needed to resolve tools) unless the pipeline declares it.
-                command.env_clear();
-                if !env.contains_key("PATH") {
-                    if let Ok(path) = std::env::var("PATH") {
-                        command.env("PATH", path);
-                    }
-                }
-            }
-            command.envs(env);
-            let output = crate::sandbox::run_with_timeout(&mut command, timeout)?;
-
-            Ok(crate::sandbox::SandboxResult {
-                exit_code: output.exit_code,
-                stdout: output.stdout,
-                stderr: output.stderr,
-                execution_time: std::time::Duration::from_secs(0),
-                deterministic_timestamp: None,
-                resource_usage: crate::sandbox::ResourceUsage::default(),
-                isolation_violations: vec![],
-            })
+            self.execute_directly(step, env, timeout)
         }
+    }
+
+    /// Direct execution without sandbox
+    fn execute_directly(
+        &self,
+        step: &crate::pipeline::Step,
+        env: &HashMap<String, String>,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<crate::sandbox::SandboxResult> {
+        let (program, args) = if cfg!(target_os = "windows") {
+            ("cmd", ["/C", step.run.as_str()])
+        } else {
+            ("sh", ["-c", step.run.as_str()])
+        };
+        let mut command = std::process::Command::new(program);
+        command.args(args);
+        if let Some(dir) = step.working_dir.as_deref() {
+            // A relative working_dir is resolved against the workspace
+            // root (the attest process cwd). Declared inputs/outputs are
+            // always workspace-root-relative, independent of working_dir.
+            let dir = std::env::current_dir()?.join(dir);
+            if !dir.is_dir() {
+                anyhow::bail!(
+                    "working_dir '{}' does not exist or is not a directory",
+                    dir.display()
+                );
+            }
+            command.current_dir(dir);
+        }
+        if self.config.hermetic_env {
+            // Ambient env must not leak into the build; keep only PATH
+            // (needed to resolve tools) unless the pipeline declares it.
+            command.env_clear();
+            if let (false, Ok(path)) = (env.contains_key("PATH"), std::env::var("PATH")) {
+                command.env("PATH", path);
+            }
+        }
+        command.envs(env);
+        let output = crate::sandbox::run_with_timeout(&mut command, timeout)?;
+
+        Ok(crate::sandbox::SandboxResult {
+            exit_code: output.exit_code,
+            stdout: output.stdout,
+            stderr: output.stderr,
+            execution_time: std::time::Duration::from_secs(0),
+            deterministic_timestamp: None,
+            resource_usage: crate::sandbox::ResourceUsage::default(),
+            isolation_violations: vec![],
+        })
     }
 
     fn compute_input_hash(&self, step_name: &str, step: &crate::pipeline::Step) -> Result<String> {
