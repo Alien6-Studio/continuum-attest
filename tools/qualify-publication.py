@@ -18,11 +18,18 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
 import urllib.request
 
 
 ENTRY_PREFIX = b"attest-causal-root/v1\n"
+CA_KEY = "ca.key"
+CA_CERTIFICATE = "ca.pem"
+SERVER_KEY = "server.key"
+NORMAL_ADD = "/normal/add"
+LOG_TRUST = "log-trust.json"
+BUILD_REPORT = "build.json"
+REFERENCE_NOTE = "reference.note"
+RELEASE_ARCHIVE = "release.attest.tar.zst"
 
 
 def command(arguments, cwd, expected=0, env=None):
@@ -65,17 +72,17 @@ subjectAltName=IP:127.0.0.1
         command(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
                  "-out", control / (name + ".key")], control)
         (control / (name + ".key")).chmod(0o600)
-    command(["openssl", "req", "-new", "-x509", "-sha256", "-days", "1", "-key", "ca.key",
-             "-out", "ca.pem", "-config", config, "-extensions", "root"], control)
-    command(["openssl", "req", "-new", "-key", "server.key", "-out", "server.csr", "-config", config], control)
+    command(["openssl", "req", "-new", "-x509", "-sha256", "-days", "1", "-key", CA_KEY,
+             "-out", CA_CERTIFICATE, "-config", config, "-extensions", "root"], control)
+    command(["openssl", "req", "-new", "-key", SERVER_KEY, "-out", "server.csr", "-config", config], control)
     command(["openssl", "x509", "-req", "-sha256", "-days", "1", "-in", "server.csr",
-             "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "server.pem",
+             "-CA", CA_CERTIFICATE, "-CAkey", CA_KEY, "-CAcreateserial", "-out", "server.pem",
              "-extfile", config, "-extensions", "server"], control)
 
 
 class Proxy(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
-        pass
+        """Keep per-request access logs out of the qualification output."""
 
     def reply(self, status, body=b"", headers=None):
         try:
@@ -126,12 +133,12 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             return self.reply(200, b"999999")
         if self.path == "/wrong-entry/add":
             body = body[:-1] + bytes([body[-1] ^ 1])
-        elif self.path != "/normal/add":
+        elif self.path != NORMAL_ADD:
             return self.reply(404)
         self.forward("POST", "/add", body)
 
 
-def main():
+def parse_arguments():
     parser = argparse.ArgumentParser()
     parser.add_argument("--attest", type=Path, required=True)
     parser.add_argument("--tessera", type=Path, required=True)
@@ -140,7 +147,247 @@ def main():
     parser.add_argument("--runner", type=Path,
                         default=Path(__file__).resolve().parents[1] / "ci-templates/github/attest-action/run.py")
     parser.add_argument("--offline-mode", choices=["auto", "none"], default="auto")
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def wait_for_checkpoint(backend, port, log):
+    for _ in range(100):
+        if backend.poll() is not None:
+            raise RuntimeError("Tessera exited: " + log.read_text())
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/checkpoint", timeout=0.2).close()
+            return
+        except OSError:
+            time.sleep(0.1)
+    raise RuntimeError("Tessera did not publish its first checkpoint")
+
+
+def start_proxy(control, backend_port):
+    proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    proxy.daemon_threads = True
+    proxy.backend = backend_port
+    proxy.base = f"https://127.0.0.1:{proxy.server_port}"
+    proxy.captures, proxy.forbidden_reads, proxy.intent_failures = [], [], []
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(control / "server.pem", control / SERVER_KEY)
+    proxy.socket = context.wrap_socket(proxy.socket, server_side=True)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    return proxy
+
+
+def expected_exit(mode, policy):
+    return 0 if mode == "normal" or policy == "optional" else 3
+
+
+class Production:
+    """The producer's side: every online scenario, against one live log."""
+
+    def __init__(self, attest, runner, root, proxy, origin, verifier):
+        self.attest = attest
+        self.runner = runner
+        self.control, self.producer = root / "control", root / "producer"
+        self.recipient, self.audit = root / "recipient", root / "audit"
+        self.proxy = proxy
+        self.config = {"format": "attest-log/v1", "origin": origin, "verifier_key": verifier,
+                       "read_url": proxy.base + "/read/", "submit_url": proxy.base + NORMAL_ADD,
+                       "tls_ca": str(self.control / CA_CERTIFICATE)}
+        self.config_file = self.control / "producer-log.json"
+        self.receipt = None
+
+    def qualify(self):
+        self.build()
+        first = self.confirmed_publications()
+        refused_file = self.refused_publications()
+        command([self.attest, "evidence", "pack", self.receipt, "--workspace", self.producer,
+                 "--publication", refused_file,
+                 "--output", self.recipient / "unconfirmed.attest.tar.zst"], self.producer)
+        self.ci_policies()
+        self.check_disclosures(first)
+        self.hand_over()
+
+    def build(self):
+        write_json(self.config_file, self.config)
+        write_json(self.recipient / LOG_TRUST,
+                   {k: self.config[k] for k in ["format", "origin", "verifier_key"]})
+        producer = self.producer
+        command([self.attest, "init"], producer)
+        command([self.attest, "keys", "generate", "--name", "qualification"], producer)
+        (producer / "src").mkdir()
+        (producer / "src/input.txt").write_text("private-input-for-publication-qualification\n")
+        command([self.attest, "run", "--wrap", "--name", "build", "--input", "src/", "--output", "dist/",
+                 "--sign", "--report", BUILD_REPORT, "--", "sh", "-c",
+                 "mkdir -p dist && cp src/input.txt dist/artifact.txt"], producer)
+        receipt = Path(json.loads((producer / BUILD_REPORT).read_text())["receipt"])
+        self.receipt = receipt if receipt.is_absolute() else producer / receipt
+
+    def publish(self, name, mode="normal", policy="required", timeout=10, expected=None):
+        self.config["submit_url"] = self.proxy.base + f"/{mode}/add"
+        write_json(self.config_file, self.config)
+        output = self.producer / (name + ".json")
+        self.proxy.intent = output
+        code = expected_exit(mode, policy) if expected is None else expected
+        started = time.monotonic()
+        completed = command([self.attest, "causal", "publish", "--receipt", self.receipt,
+                             "--log-config", self.config_file, "--output", output,
+                             "--publication-policy", policy,
+                             "--timeout-secs", str(timeout), "--format", "json"], self.producer, code)
+        record = json.loads(output.read_text())
+        summary = json.loads(completed.stdout)
+        assert record["opening_nonce"] not in completed.stdout + completed.stderr
+        assert record["causal_root"] not in completed.stdout + completed.stderr
+        assert (output.stat().st_mode & 0o077) == 0
+        assert len(record["submissions"]) <= 3
+        assert time.monotonic() - started < timeout + 5
+        assert summary["status"] == record["outcome"]["status"]
+        return output, record
+
+    def refuse_publication(self, output):
+        """A publication that must fail before anything is submitted."""
+        command([self.attest, "causal", "publish", "--receipt", self.receipt, "--log-config", self.config_file,
+                 "--output", output, "--publication-policy", "required"], self.producer, 2)
+
+    def confirmed_publications(self):
+        captures, recipient = self.proxy.captures, self.recipient
+        _, first = self.publish("first")
+        before = len(captures)
+        _, resumed = self.publish("first")
+        assert resumed == first and len(captures) == before
+        before = len(captures)
+        self.config.pop("tls_ca")
+        _, untrusted_tls = self.publish("untrusted-tls", expected=3)
+        assert untrusted_tls["outcome"]["status"] == "unconfirmed" and len(captures) == before
+        self.config["tls_ca"] = str(self.control / CA_CERTIFICATE)
+        self.config["submit_url"] = self.proxy.base.replace("https:", "http:") + NORMAL_ADD
+        write_json(self.config_file, self.config)
+        unsafe = self.producer / "unsafe-transport.json"
+        self.refuse_publication(unsafe)
+        assert len(captures) == before and not unsafe.exists()
+        second_file, second = self.publish("second")
+        assert first["outcome"]["status"] == second["outcome"]["status"] == "confirmed"
+        assert first["entry"] != second["entry"] and first["opening_nonce"] != second["opening_nonce"]
+        (recipient / REFERENCE_NOTE).write_text(first["outcome"]["checkpoint"])
+        (recipient / "publication.note").write_text(second["outcome"]["checkpoint"])
+        command([self.attest, "causal", "fetch-consistency", "--first-checkpoint", recipient / REFERENCE_NOTE,
+                 "--second-checkpoint", recipient / "publication.note", "--log-config", self.config_file,
+                 "--output", recipient / "comparison.json"], self.producer)
+        command([self.attest, "evidence", "pack", self.receipt, "--workspace", self.producer,
+                 "--publication", second_file, "--log-consistency", recipient / "comparison.json",
+                 "--output", recipient / RELEASE_ARCHIVE], self.producer)
+        before = len(captures)
+        self.refuse_publication(self.producer / "missing-parent/record.json")
+        assert len(captures) == before, "a failed intent write must prevent disclosure"
+        return first
+
+    def refused_publications(self):
+        refused_file = None
+        for mode in ["refused", "unconfirmed", "redirect", "wrong-entry"]:
+            for policy in ["required", "optional"]:
+                output, record = self.publish(mode + "-" + policy, mode, policy, 3)
+                assert record["outcome"]["status"] == "unconfirmed"
+                if mode == "refused":
+                    assert len(record["submissions"]) == 3
+                    refused_file = output
+        self.publish("deadline", "slow", "required", 1)
+        before = len(self.proxy.captures)
+        self.publish("refused-optional", "refused", "optional", 3)
+        assert len(self.proxy.captures) == before, "resume exceeded its retained submission limit"
+        assert not self.proxy.forbidden_reads, "the publisher followed a redirect"
+        return refused_file
+
+    def ci_environment(self, directory, policy, **overrides):
+        environment = {**os.environ, "PATH": str(self.attest.parent) + os.pathsep + os.environ["PATH"],
+                       "ATTEST_EVIDENCE_DIR": str(directory), "ATTEST_STEP_NAME": "build",
+                       "ATTEST_COMMAND": "mkdir -p dist && rm -f dist/artifact.txt && cp src/input.txt dist/artifact.txt",
+                       "ATTEST_INPUTS": "src/", "ATTEST_OUTPUTS": "dist/", "ATTEST_IDENTITY": "false",
+                       "ATTEST_PUBLISHER": "none", "ATTEST_EVIDENCE_POLICY": "optional",
+                       "ATTEST_LOG_CONFIG": str(self.config_file), "ATTEST_LOG_PUBLICATION_POLICY": policy,
+                       "ATTEST_LOG_TIMEOUT_SECS": "3", **overrides}
+        environment.pop("GITHUB_OUTPUT", None)
+        return environment
+
+    def ci_policies(self):
+        self.config["submit_url"] = self.proxy.base + "/refused/add"
+        write_json(self.config_file, self.config)
+        for policy, code in [("required", 3), ("optional", 0)]:
+            directory = self.producer / ("ci-" + policy)
+            self.proxy.intent = directory / "publication.json"
+            completed = command([sys.executable, self.runner], self.producer, code,
+                                env=self.ci_environment(directory, policy))
+            status = json.loads((directory / "status.json").read_text())
+            assert status["build_exit_code"] == 0 and status["evidence_status"] == "produced"
+            assert status["log_publication_status"] == "unconfirmed"
+            assert status["log_publication_reason"] and status["publication_status"] == "skipped"
+            intent = json.loads(self.proxy.intent.read_text())
+            assert intent["opening_nonce"] not in completed.stdout + completed.stderr
+        directory = self.producer / "ci-failed-build"
+        before = len(self.proxy.captures)
+        command([sys.executable, self.runner], self.producer, 37,
+                env=self.ci_environment(directory, "required", ATTEST_COMMAND="exit 37", ATTEST_OUTPUTS=""))
+        status = json.loads((directory / "status.json").read_text())
+        assert status["build_exit_code"] == 37 and status["log_publication_status"] == "skipped"
+        assert len(self.proxy.captures) == before
+
+    def check_disclosures(self, first):
+        assert not self.proxy.intent_failures, "disclosure preceded durable intent"
+        for item in self.proxy.captures:
+            entry = bytes.fromhex(item["entry"])
+            assert entry.startswith(ENTRY_PREFIX) and len(entry) == len(ENTRY_PREFIX) + 32
+            assert bytes.fromhex(first["causal_root"]) not in entry
+            assert b"private-input-for-publication-qualification" not in entry
+
+    def hand_over(self):
+        shutil.copytree(self.producer / ".attest/trust", self.recipient / "receipt-trust")
+        for record in self.producer.glob("*.json"):
+            if record.name != BUILD_REPORT:
+                shutil.copy2(record, self.audit / record.name)
+        write_json(self.audit / "submitted-entries.json", self.proxy.captures)
+
+
+def stop(proxy, backend, server_log):
+    if proxy is not None:
+        proxy.shutdown()
+        proxy.server_close()
+    backend.terminate()
+    try:
+        backend.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        backend.kill()
+        backend.wait()
+    server_log.close()
+
+
+def isolation_prefix(mode):
+    """The command that denies the recipient any network, or none when asked."""
+    if mode != "auto":
+        return []
+    if sys.platform == "darwin":
+        return ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)"]
+    if sys.platform.startswith("linux"):
+        return ["sudo", "-n", "unshare", "--net", "--"]
+    raise RuntimeError("no configured kernel network isolation for this platform")
+
+
+def check_status(verdict, name):
+    return next(c for c in verdict["checks"] if c["name"] == name)["status"]
+
+
+def verify_offline(attest, recipient, prefix):
+    environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
+    common = [attest, "evidence", "verify", RELEASE_ARCHIVE, "--trust-store", "receipt-trust",
+              "--log-trust", LOG_TRUST, "--log-checkpoint", REFERENCE_NOTE,
+              "--require", "signature,success,artifacts,capsule,linkage,log-inclusion,log-consistency", "--format", "json"]
+    verdict = json.loads(command(prefix + common, recipient, env=environment).stdout)
+    assert verdict["verdict"] == "pass"
+    assert all(check_status(verdict, name) == "pass" for name in ["log-inclusion", "log-consistency"])
+    refused = [attest, "evidence", "verify", "unconfirmed.attest.tar.zst", "--trust-store", "receipt-trust",
+               "--log-trust", LOG_TRUST, "--require", "log-inclusion", "--format", "json"]
+    refusal = json.loads(command(prefix + refused, recipient, expected=1, env=environment).stdout)
+    assert refusal["verdict"] == "fail"
+    assert check_status(refusal, "log-inclusion") == "skipped"
+
+
+def main():
+    args = parse_arguments()
     attest, tessera, keygen = [path.resolve() for path in [args.attest, args.tessera, args.keygen]]
     root = args.output.resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -162,181 +409,18 @@ def main():
                                stdout=server_log, stderr=server_log)
     proxy = None
     try:
-        for _ in range(100):
-            if backend.poll() is not None:
-                raise RuntimeError("Tessera exited: " + (control / "tessera.log").read_text())
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{backend_port}/checkpoint", timeout=0.2).close()
-                break
-            except (OSError, urllib.error.URLError):
-                time.sleep(0.1)
-        else:
-            raise RuntimeError("Tessera did not publish its first checkpoint")
-        proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
-        proxy.daemon_threads = True
-        proxy.backend = backend_port
-        proxy.base = f"https://127.0.0.1:{proxy.server_port}"
-        proxy.captures, proxy.forbidden_reads, proxy.intent_failures = [], [], []
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(control / "server.pem", control / "server.key")
-        proxy.socket = context.wrap_socket(proxy.socket, server_side=True)
-        threading.Thread(target=proxy.serve_forever, daemon=True).start()
-        config = {"format": "attest-log/v1", "origin": origin, "verifier_key": verifier,
-                  "read_url": proxy.base + "/read/", "submit_url": proxy.base + "/normal/add",
-                  "tls_ca": str(control / "ca.pem")}
-        config_file = control / "producer-log.json"
-        write_json(config_file, config)
-        write_json(recipient / "log-trust.json", {k: config[k] for k in ["format", "origin", "verifier_key"]})
-        command([attest, "init"], producer)
-        command([attest, "keys", "generate", "--name", "qualification"], producer)
-        (producer / "src").mkdir()
-        (producer / "src/input.txt").write_text("private-input-for-publication-qualification\n")
-        command([attest, "run", "--wrap", "--name", "build", "--input", "src/", "--output", "dist/",
-                 "--sign", "--report", "build.json", "--", "sh", "-c",
-                 "mkdir -p dist && cp src/input.txt dist/artifact.txt"], producer)
-        receipt = Path(json.loads((producer / "build.json").read_text())["receipt"])
-        if not receipt.is_absolute():
-            receipt = producer / receipt
-
-        def publish(name, mode="normal", policy="required", timeout=10, expected=None):
-            config["submit_url"] = proxy.base + f"/{mode}/add"
-            write_json(config_file, config)
-            output = producer / (name + ".json")
-            proxy.intent = output
-            code = expected if expected is not None else (0 if mode == "normal" or policy == "optional" else 3)
-            started = time.monotonic()
-            completed = command([attest, "causal", "publish", "--receipt", receipt, "--log-config", config_file,
-                                 "--output", output, "--publication-policy", policy,
-                                 "--timeout-secs", str(timeout), "--format", "json"], producer, code)
-            record = json.loads(output.read_text())
-            summary = json.loads(completed.stdout)
-            assert record["opening_nonce"] not in completed.stdout + completed.stderr
-            assert record["causal_root"] not in completed.stdout + completed.stderr
-            assert (output.stat().st_mode & 0o077) == 0
-            assert len(record["submissions"]) <= 3
-            assert time.monotonic() - started < timeout + 5
-            assert summary["status"] == record["outcome"]["status"]
-            return output, record
-
-        first_file, first = publish("first")
-        before = len(proxy.captures)
-        _, resumed = publish("first")
-        assert resumed == first and len(proxy.captures) == before
-        before = len(proxy.captures)
-        config.pop("tls_ca")
-        _, untrusted_tls = publish("untrusted-tls", expected=3)
-        assert untrusted_tls["outcome"]["status"] == "unconfirmed" and len(proxy.captures) == before
-        config["tls_ca"] = str(control / "ca.pem")
-        config["submit_url"] = proxy.base.replace("https:", "http:") + "/normal/add"
-        write_json(config_file, config)
-        command([attest, "causal", "publish", "--receipt", receipt, "--log-config", config_file,
-                 "--output", producer / "unsafe-transport.json", "--publication-policy", "required"], producer, 2)
-        assert len(proxy.captures) == before and not (producer / "unsafe-transport.json").exists()
-        second_file, second = publish("second")
-        assert first["outcome"]["status"] == second["outcome"]["status"] == "confirmed"
-        assert first["entry"] != second["entry"] and first["opening_nonce"] != second["opening_nonce"]
-        (recipient / "reference.note").write_text(first["outcome"]["checkpoint"])
-        (recipient / "publication.note").write_text(second["outcome"]["checkpoint"])
-        command([attest, "causal", "fetch-consistency", "--first-checkpoint", recipient / "reference.note",
-                 "--second-checkpoint", recipient / "publication.note", "--log-config", config_file,
-                 "--output", recipient / "comparison.json"], producer)
-        command([attest, "evidence", "pack", receipt, "--workspace", producer, "--publication", second_file,
-                 "--log-consistency", recipient / "comparison.json", "--output", recipient / "release.attest.tar.zst"], producer)
-        before = len(proxy.captures)
-        command([attest, "causal", "publish", "--receipt", receipt, "--log-config", config_file,
-                 "--output", producer / "missing-parent/record.json", "--publication-policy", "required"], producer, 2)
-        assert len(proxy.captures) == before, "a failed intent write must prevent disclosure"
-        refused_file = None
-        for mode in ["refused", "unconfirmed", "redirect", "wrong-entry"]:
-            for policy in ["required", "optional"]:
-                output, record = publish(mode + "-" + policy, mode, policy, 3)
-                assert record["outcome"]["status"] == "unconfirmed"
-                if mode == "refused":
-                    assert len(record["submissions"]) == 3
-                    refused_file = output
-        publish("deadline", "slow", "required", 1)
-        before = len(proxy.captures)
-        publish("refused-optional", "refused", "optional", 3)
-        assert len(proxy.captures) == before, "resume exceeded its retained submission limit"
-        assert not proxy.forbidden_reads, "the publisher followed a redirect"
-        command([attest, "evidence", "pack", receipt, "--workspace", producer, "--publication", refused_file,
-                 "--output", recipient / "unconfirmed.attest.tar.zst"], producer)
-        config["submit_url"] = proxy.base + "/refused/add"
-        write_json(config_file, config)
-        for policy, code in [("required", 3), ("optional", 0)]:
-            directory = producer / ("ci-" + policy)
-            proxy.intent = directory / "publication.json"
-            environment = {**os.environ, "PATH": str(attest.parent) + os.pathsep + os.environ["PATH"],
-                           "ATTEST_EVIDENCE_DIR": str(directory), "ATTEST_STEP_NAME": "build",
-                           "ATTEST_COMMAND": "mkdir -p dist && rm -f dist/artifact.txt && cp src/input.txt dist/artifact.txt",
-                           "ATTEST_INPUTS": "src/", "ATTEST_OUTPUTS": "dist/", "ATTEST_IDENTITY": "false",
-                           "ATTEST_PUBLISHER": "none", "ATTEST_EVIDENCE_POLICY": "optional",
-                           "ATTEST_LOG_CONFIG": str(config_file), "ATTEST_LOG_PUBLICATION_POLICY": policy,
-                           "ATTEST_LOG_TIMEOUT_SECS": "3"}
-            environment.pop("GITHUB_OUTPUT", None)
-            completed = command([sys.executable, args.runner.resolve()], producer, code, env=environment)
-            status = json.loads((directory / "status.json").read_text())
-            assert status["build_exit_code"] == 0 and status["evidence_status"] == "produced"
-            assert status["log_publication_status"] == "unconfirmed"
-            assert status["log_publication_reason"] and status["publication_status"] == "skipped"
-            intent = json.loads(proxy.intent.read_text())
-            assert intent["opening_nonce"] not in completed.stdout + completed.stderr
-        directory = producer / "ci-failed-build"
-        environment.update(ATTEST_EVIDENCE_DIR=str(directory), ATTEST_LOG_PUBLICATION_POLICY="required",
-                           ATTEST_COMMAND="exit 37", ATTEST_OUTPUTS="")
-        before = len(proxy.captures)
-        command([sys.executable, args.runner.resolve()], producer, 37, env=environment)
-        status = json.loads((directory / "status.json").read_text())
-        assert status["build_exit_code"] == 37 and status["log_publication_status"] == "skipped"
-        assert len(proxy.captures) == before
-        assert not proxy.intent_failures, "disclosure preceded durable intent"
-        for item in proxy.captures:
-            entry = bytes.fromhex(item["entry"])
-            assert entry.startswith(ENTRY_PREFIX) and len(entry) == len(ENTRY_PREFIX) + 32
-            assert bytes.fromhex(first["causal_root"]) not in entry
-            assert b"private-input-for-publication-qualification" not in entry
-        shutil.copytree(producer / ".attest/trust", recipient / "receipt-trust")
-        for record in producer.glob("*.json"):
-            if record.name != "build.json":
-                shutil.copy2(record, audit / record.name)
-        write_json(audit / "submitted-entries.json", proxy.captures)
+        wait_for_checkpoint(backend, backend_port, control / "tessera.log")
+        proxy = start_proxy(control, backend_port)
+        Production(attest, args.runner.resolve(), root, proxy, origin, verifier).qualify()
     finally:
-        if proxy is not None:
-            proxy.shutdown()
-            proxy.server_close()
-        backend.terminate()
-        try:
-            backend.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            backend.kill()
-            backend.wait()
-        server_log.close()
+        stop(proxy, backend, server_log)
 
     # Remove the producer and all temporary signing keys before recipient use.
     shutil.rmtree(producer)
-    for key in [control / "log-key.private", control / "ca.key", control / "server.key"]:
+    for key in [control / "log-key.private", control / CA_KEY, control / SERVER_KEY]:
         key.unlink()
-    prefix = []
-    if args.offline_mode == "auto":
-        if sys.platform == "darwin":
-            prefix = ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)"]
-        elif sys.platform.startswith("linux"):
-            prefix = ["sudo", "-n", "unshare", "--net", "--"]
-        else:
-            raise RuntimeError("no configured kernel network isolation for this platform")
-    environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
-    common = [attest, "evidence", "verify", "release.attest.tar.zst", "--trust-store", "receipt-trust",
-              "--log-trust", "log-trust.json", "--log-checkpoint", "reference.note",
-              "--require", "signature,success,artifacts,capsule,linkage,log-inclusion,log-consistency", "--format", "json"]
-    verdict = json.loads(command(prefix + common, recipient, env=environment).stdout)
-    assert verdict["verdict"] == "pass"
-    assert all(next(c for c in verdict["checks"] if c["name"] == name)["status"] == "pass"
-               for name in ["log-inclusion", "log-consistency"])
-    refused = [attest, "evidence", "verify", "unconfirmed.attest.tar.zst", "--trust-store", "receipt-trust",
-               "--log-trust", "log-trust.json", "--require", "log-inclusion", "--format", "json"]
-    refusal = json.loads(command(prefix + refused, recipient, expected=1, env=environment).stdout)
-    assert refusal["verdict"] == "fail"
-    assert next(c for c in refusal["checks"] if c["name"] == "log-inclusion")["status"] == "skipped"
+    prefix = isolation_prefix(args.offline_mode)
+    verify_offline(attest, recipient, prefix)
     write_json(root / "qualification.json", {
         "kernel_network_isolation": bool(prefix), "producer_removed": True,
         "temporary_signing_keys_removed": True, "intact_delivery": "accepted",
@@ -347,7 +431,7 @@ def main():
         "attest_binary_sha256": hashlib.sha256(attest.read_bytes()).hexdigest(),
         "tessera_binary_sha256": hashlib.sha256(tessera.read_bytes()).hexdigest(),
         "source_revision": os.environ.get("GITHUB_SHA"),
-        "artifact_sha256": hashlib.sha256((recipient / "release.attest.tar.zst").read_bytes()).hexdigest(),
+        "artifact_sha256": hashlib.sha256((recipient / RELEASE_ARCHIVE).read_bytes()).hexdigest(),
     })
     print(json.dumps({"qualification": str(root / "qualification.json"), "offline": bool(prefix), "result": "passed"}))
 
