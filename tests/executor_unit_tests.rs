@@ -3,7 +3,7 @@
 //! This module provides comprehensive unit tests for all executor functionality,
 //! focusing on different execution modes, concurrency, error handling, and performance.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use attest::core::{HashAlgorithm, ModeConfig, OperationMode};
 use attest::executor::{Executor, ExecutorConfig};
 use attest::pipeline::{Pipeline, Step};
@@ -281,14 +281,15 @@ async fn test_executor_creation_and_basic_execution() -> Result<()> {
 async fn test_isolated_execution_mode() -> Result<()> {
     let mut ctx = TestExecutionContext::new().await?;
 
-    let fixed_ts = UtcTime::now();
+    let fixed = attest::utc::UtcTime::from_unix(946_684_800, 0).context("valid fixed timestamp")?; // 2000-01-01T00:00:00Z
+
     let config = ExecutorConfig {
         isolated: true,
         deterministic: true,
         sandbox_config: Some(SandboxConfig {
             isolation_level: IsolationLevel::Process,
             deterministic_time: true,
-            fixed_timestamp: Some(fixed_ts),
+            fixed_timestamp: Some(fixed),
             resource_limits: ResourceLimits::default(),
             network_policy: attest::sandbox::NetworkPolicy::Disabled,
             filesystem_policy: attest::sandbox::FilesystemPolicy::default(),
@@ -311,12 +312,56 @@ async fn test_isolated_execution_mode() -> Result<()> {
         assert_eq!(step.exit_code, 0);
     }
 
-    // The receipt timestamp should be a valid, sane date. Deterministic mode
-    // uses its own fixed epoch internally for reproducible builds rather than
-    // echoing back the `fixed_timestamp` we passed in, so just sanity-check
-    // the year is plausible rather than asserting equality with `fixed_ts`.
-    let _ = fixed_ts;
-    assert!(receipt.timestamp.year() >= 2020);
+    // Deterministic mode with a configured fixed timestamp must stamp
+    // the receipt with exactly that instant.
+    assert_eq!(
+        receipt.timestamp, fixed,
+        "deterministic run must record the configured fixed timestamp"
+    );
+
+    Ok(())
+}
+
+// Hermetic mode pins SOURCE_DATE_EPOCH; without an explicit fixed
+// timestamp the receipt must be stamped with that same epoch so
+// identical hermetic builds produce identical receipts.
+#[tokio::test]
+async fn test_hermetic_receipt_uses_source_date_epoch() -> Result<()> {
+    let mut ctx = TestExecutionContext::new().await?;
+
+    let config = ExecutorConfig {
+        hermetic_env: true,
+        ..ExecutorConfig::default()
+    };
+
+    let mut executor = Executor::new(&mut ctx.storage, config)?;
+    let receipt = executor.run(&ctx.pipeline).await?;
+
+    let epoch = attest::utc::UtcTime::from_unix(attest::executor::HERMETIC_SOURCE_DATE_EPOCH, 0)
+        .context("valid hermetic epoch")?;
+    assert_eq!(
+        receipt.timestamp, epoch,
+        "hermetic run must record SOURCE_DATE_EPOCH as the receipt timestamp"
+    );
+
+    Ok(())
+}
+
+// A regular (non-deterministic-time) run must keep wall-clock receipt
+// timestamps: key revocation compares them against revoked_at.
+#[tokio::test]
+async fn test_default_receipt_keeps_wall_clock_timestamp() -> Result<()> {
+    let mut ctx = TestExecutionContext::new().await?;
+
+    let before = UtcTime::now();
+    let mut executor = Executor::new(&mut ctx.storage, ExecutorConfig::default())?;
+    let receipt = executor.run(&ctx.pipeline).await?;
+    let after = UtcTime::now();
+
+    assert!(
+        receipt.timestamp >= before && receipt.timestamp <= after,
+        "non-hermetic run must record the actual wall-clock time"
+    );
 
     Ok(())
 }
@@ -923,6 +968,138 @@ async fn test_memory_and_resource_cleanup() -> Result<()> {
 
     // All resources should be cleaned up properly
     // (This is hard to test automatically, but at least we verify no panics)
+
+    Ok(())
+}
+
+// Steps with a working_dir must run in that directory; relative
+// working_dir values resolve against the workspace root (the process cwd).
+#[tokio::test]
+async fn test_working_dir_execution() -> Result<()> {
+    let mut ctx = TestExecutionContext::new().await?;
+
+    // The work dir must live under the crate root: declared outputs are
+    // resolved against the manifest hashing workspace root (process cwd).
+    let work_root = std::env::current_dir()?
+        .join("target")
+        .join("executor-unit-tests");
+    std::fs::create_dir_all(&work_root)?;
+    let work_dir_guard = TempDir::new_in(&work_root)?;
+    let work_dir = work_dir_guard.path().to_path_buf();
+    let rel_dir = work_dir
+        .strip_prefix(std::env::current_dir()?)?
+        .to_path_buf();
+
+    let mut steps = BTreeMap::new();
+    steps.insert(
+        "in-workdir".to_string(),
+        Step {
+            // Relative redirect: lands in working_dir, not the process cwd.
+            run: "pwd > where.txt".to_string(),
+            inputs: vec![],
+            outputs: vec![rel_dir.join("where.txt")],
+            needs: None,
+            env: None,
+            working_dir: Some(rel_dir.clone()),
+            image: None,
+            capsule: None,
+            cache: false,
+            timeout_secs: Some(30),
+            attestation: None,
+        },
+    );
+    steps.insert(
+        "no-workdir".to_string(),
+        Step {
+            run: format!("test \"$(pwd)\" != \"{}\"", work_dir.display()),
+            inputs: vec![],
+            outputs: vec![],
+            needs: Some(vec!["in-workdir".to_string()]),
+            env: None,
+            working_dir: None,
+            image: None,
+            capsule: None,
+            cache: false,
+            timeout_secs: Some(30),
+            attestation: None,
+        },
+    );
+
+    let pipeline = Pipeline {
+        schema_version: None,
+        version: "0.1".to_string(),
+        name: Some("working-dir-pipeline".to_string()),
+        env: BTreeMap::new(),
+        attestation: attest::pipeline::parser::AttestationConfig {
+            sign_all_steps: false,
+            verify_dependencies: false,
+            require_reproducible: false,
+        },
+        steps,
+    };
+
+    let mut executor = Executor::new(&mut ctx.storage, ExecutorConfig::default())?;
+    let receipt = executor.run(&pipeline).await?;
+    for step in &receipt.steps {
+        assert_eq!(step.exit_code, 0, "step '{}' failed", step.name);
+    }
+
+    let recorded = std::fs::read_to_string(work_dir.join("where.txt"))?;
+    let canonical_work_dir = work_dir.canonicalize()?;
+    assert_eq!(
+        std::path::Path::new(recorded.trim_end()).canonicalize()?,
+        canonical_work_dir,
+        "step must run inside its working_dir"
+    );
+
+    Ok(())
+}
+
+// A working_dir that does not exist must fail the run with a clear error
+// instead of silently executing in the process cwd.
+#[tokio::test]
+async fn test_working_dir_missing_fails() -> Result<()> {
+    let mut ctx = TestExecutionContext::new().await?;
+
+    let mut steps = BTreeMap::new();
+    steps.insert(
+        "bad-workdir".to_string(),
+        Step {
+            run: "true".to_string(),
+            inputs: vec![],
+            outputs: vec![],
+            needs: None,
+            env: None,
+            working_dir: Some("target/executor-unit-tests/does-not-exist".into()),
+            image: None,
+            capsule: None,
+            cache: false,
+            timeout_secs: Some(30),
+            attestation: None,
+        },
+    );
+
+    let pipeline = Pipeline {
+        schema_version: None,
+        version: "0.1".to_string(),
+        name: Some("bad-working-dir-pipeline".to_string()),
+        env: BTreeMap::new(),
+        attestation: attest::pipeline::parser::AttestationConfig {
+            sign_all_steps: false,
+            verify_dependencies: false,
+            require_reproducible: false,
+        },
+        steps,
+    };
+
+    let mut executor = Executor::new(&mut ctx.storage, ExecutorConfig::default())?;
+    let result = executor.run(&pipeline).await;
+    assert!(result.is_err(), "missing working_dir must fail the run");
+    let message = format!("{:#}", result.unwrap_err());
+    assert!(
+        message.contains("working_dir"),
+        "error should mention working_dir, got: {message}"
+    );
 
     Ok(())
 }
