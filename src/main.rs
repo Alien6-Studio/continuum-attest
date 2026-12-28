@@ -2,6 +2,7 @@ use anyhow::Result;
 use attest::core::AttestCore;
 use attest::utc::{Duration as UtcDuration, UtcTime};
 use clap::{Parser, Subcommand};
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "attest")]
@@ -36,131 +37,10 @@ enum Commands {
     },
 
     /// Run pipeline with attestation
-    Run {
-        #[arg(short, long, value_name = "FILE", help = "Pipeline file path")]
-        pipeline: Option<String>,
-
-        #[arg(
-            long,
-            help = "Run steps under process isolation: resource limits and timeouts are enforced; \
-                    network and filesystem access are not. The receipt lists each control and its state"
-        )]
-        verify: bool,
-
-        #[arg(long, help = "Cryptographically sign results")]
-        sign: bool,
-
-        #[arg(
-            long,
-            value_name = "KEY_ID",
-            help = "Signing key id (see 'attest keys list')"
-        )]
-        key: Option<String>,
-
-        #[arg(
-            long,
-            help = "Run the pipeline twice in fresh workspaces and compare output hashes"
-        )]
-        check_reproducibility: bool,
-
-        #[arg(
-            long,
-            help = "Request an RFC 3161 timestamp over the signature (requires --sign)"
-        )]
-        timestamp: bool,
-
-        #[arg(
-            long,
-            value_name = "URL",
-            help = "HTTPS timestamp authority to use with --timestamp"
-        )]
-        tsa: Option<String>,
-
-        #[arg(
-            long,
-            help = "Wrap a single command instead of running a pipeline (no sandbox, no pipeline file)"
-        )]
-        wrap: bool,
-
-        #[arg(
-            long,
-            value_name = "STEP_NAME",
-            help = "Step name recorded in the receipt (required with --wrap)"
-        )]
-        name: Option<String>,
-
-        #[arg(
-            long = "input",
-            value_name = "PATH",
-            help = "Declared input path, repeatable (--wrap only)"
-        )]
-        inputs: Vec<String>,
-
-        #[arg(
-            long = "output",
-            value_name = "PATH",
-            help = "Declared output path, repeatable (--wrap only)"
-        )]
-        outputs: Vec<String>,
-
-        #[arg(
-            long,
-            value_name = "DIR",
-            help = "Workspace root for --wrap (default: current directory)"
-        )]
-        workspace: Option<String>,
-
-        #[arg(
-            last = true,
-            value_name = "COMMAND",
-            help = "Command to execute after `--` (--wrap only)"
-        )]
-        command: Vec<String>,
-
-        #[arg(
-            long,
-            value_name = "FILE",
-            help = "Write build and evidence outcomes as JSON (--wrap only)"
-        )]
-        report: Option<std::path::PathBuf>,
-    },
+    Run(RunArgs),
 
     /// Sign a receipt produced elsewhere, in a process that ran no project command
-    Sign {
-        #[arg(value_name = "RECEIPT", help = "Unsigned receipt file")]
-        receipt: String,
-
-        #[arg(
-            long,
-            value_name = "KEY_ID",
-            help = "Signing key id (see 'attest keys list'); the only private key if omitted"
-        )]
-        key: Option<String>,
-
-        #[arg(long, help = "Request an RFC 3161 timestamp over the signature")]
-        timestamp: bool,
-
-        #[arg(
-            long,
-            value_name = "URL",
-            help = "HTTPS timestamp authority to use with --timestamp"
-        )]
-        tsa: Option<String>,
-
-        #[arg(
-            long,
-            value_name = "FILE",
-            help = "Write the signed receipt here instead of in place"
-        )]
-        output: Option<String>,
-
-        #[arg(
-            long,
-            value_name = "DIR",
-            help = "Workspace holding .attest/ (default: current directory)"
-        )]
-        workspace: Option<String>,
-    },
+    Sign(SignArgs),
 
     /// Key management and trust store
     Keys {
@@ -175,43 +55,7 @@ enum Commands {
     },
 
     /// Compute a canonical attest-manifest/v1 hash for declared paths
-    Hash {
-        #[arg(
-            long = "input",
-            value_name = "PATH",
-            help = "Declared input path, repeatable (requires --run)"
-        )]
-        inputs: Vec<String>,
-
-        #[arg(
-            long = "output",
-            value_name = "PATH",
-            help = "Declared output path, repeatable"
-        )]
-        outputs: Vec<String>,
-
-        #[arg(
-            long,
-            value_name = "CMD",
-            help = "Command string bound into the input manifest's run: line"
-        )]
-        run: Option<String>,
-
-        #[arg(
-            long,
-            value_name = "STEP",
-            default_value = "hash",
-            help = "Step name used in error messages"
-        )]
-        name: String,
-
-        #[arg(
-            long,
-            value_name = "DIR",
-            help = "Workspace root (default: current directory)"
-        )]
-        workspace: Option<String>,
-    },
+    Hash(HashArgs),
 
     /// Manage hermetic execution capsules (attest-capsule/v1)
     Capsule {
@@ -220,177 +64,16 @@ enum Commands {
     },
 
     /// Verify one or more attestation receipts
-    Verify {
-        #[arg(value_name = "RECEIPT", help = "Receipt file(s) to verify")]
-        receipts: Vec<String>,
-
-        #[arg(
-            long,
-            value_name = "FILE",
-            help = "Verify a self-contained archive (.attest.tar.zst) fully offline"
-        )]
-        archive: Option<String>,
-
-        #[arg(
-            long,
-            default_value_t = true,
-            action = clap::ArgAction::Set,
-            help = "Verify Ed25519 signatures (default: true)"
-        )]
-        check_signatures: bool,
-
-        #[arg(
-            long,
-            help = "Recompute the pipeline, step input and step output hashes from the workspace"
-        )]
-        recompute: bool,
-
-        #[arg(
-            long,
-            help = "Accept a revoked key on the receipt's own timestamp, with no independent proof of when it was signed"
-        )]
-        trust_receipt_timestamp: bool,
-
-        #[arg(
-            long,
-            value_name = "DIR",
-            help = "Workspace root (default: current directory)"
-        )]
-        workspace: Option<String>,
-
-        #[arg(long, value_name = "DIR", help = "Directory of trusted public keys")]
-        trust_store: Option<String>,
-
-        #[arg(
-            long,
-            help = "Never perform network access (all checks are local today)"
-        )]
-        offline: bool,
-
-        #[arg(
-            long,
-            value_name = "PROPERTY",
-            help = "Refuse unless this property is established: signature, timestamp, recompute, linkage, trust, success (comma-separated, repeatable)"
-        )]
-        require: Vec<String>,
-
-        #[arg(
-            long,
-            value_name = "BYTES",
-            help = "Refuse an archive larger than this on disk (default 64 MiB)"
-        )]
-        max_archive_bytes: Option<u64>,
-
-        #[arg(
-            long,
-            value_name = "BYTES",
-            help = "Refuse an archive that expands past this (default 512 MiB)"
-        )]
-        max_unpacked_bytes: Option<u64>,
-
-        #[arg(
-            long,
-            value_name = "N",
-            help = "Refuse an archive with more entries than this (default 10000)"
-        )]
-        max_entries: Option<usize>,
-
-        #[arg(
-            long,
-            value_name = "BYTES",
-            help = "Refuse an archive entry larger than this (default 64 MiB)"
-        )]
-        max_entry_bytes: Option<u64>,
-
-        #[arg(
-            long,
-            default_value = "text",
-            help = "Output format: text or json (NDJSON)"
-        )]
-        format: String,
-    },
+    Verify(VerifyArgs),
 
     /// Timestamp an existing receipt signature without a private key
-    Timestamp {
-        receipt: std::path::PathBuf,
-        #[arg(long, default_value = attest::crypto::timestamp::DEFAULT_TSA_URL)]
-        tsa: String,
-        #[arg(long)]
-        output: Option<std::path::PathBuf>,
-    },
+    Timestamp(TimestampArgs),
 
     /// Export a receipt to a standard attestation format
-    Export {
-        #[command(flatten)]
-        identity: ExportIdentityArgs,
-        #[arg(long, value_name = "RECEIPT", help = "Receipt file to export")]
-        receipt: String,
-
-        #[arg(long, value_name = "FORMAT", help = "Export format (in-toto)")]
-        format: String,
-
-        #[arg(
-            long,
-            value_name = "FILE",
-            default_value = "-",
-            help = "Output file, or - for stdout"
-        )]
-        output: String,
-
-        #[arg(
-            long,
-            help = "Export an unsigned receipt as a DSSE envelope without signatures"
-        )]
-        allow_unsigned: bool,
-
-        #[arg(
-            long,
-            value_name = "KEY_ID",
-            help = "Envelope signing key id (see 'attest keys list')"
-        )]
-        key: Option<String>,
-
-        #[arg(
-            long,
-            value_name = "DIR",
-            help = "Workspace root (default: current directory)"
-        )]
-        workspace: Option<String>,
-    },
+    Export(ExportArgs),
 
     /// Import and verify a standard attestation
-    Import {
-        #[command(flatten)]
-        evidence: ImportEvidenceArgs,
-        #[arg(value_name = "STATEMENT", help = "DSSE envelope JSON file")]
-        statement: String,
-
-        #[arg(long, value_name = "FORMAT", help = "Import format (in-toto)")]
-        format: String,
-
-        #[arg(
-            long,
-            value_name = "DIR",
-            help = "Workspace root (default: current directory)"
-        )]
-        workspace: Option<String>,
-
-        #[arg(long, value_name = "DIR", help = "Directory of trusted public keys")]
-        trust_store: Option<String>,
-
-        #[arg(
-            long,
-            help = "Accept a revoked key on the statement's own finishedOn, with no independent proof of when it was signed"
-        )]
-        trust_statement_time: bool,
-
-        #[arg(
-            long,
-            value_name = "PROPERTY",
-            help = "Refuse unless this property is established: signature (comma-separated, repeatable)"
-        )]
-        require: Vec<String>,
-    },
+    Import(ImportArgs),
 
     /// Image signature verification operations
     Image {
@@ -505,7 +188,7 @@ enum KeysCommands {
     /// Pin a timestamp authority's issuing certificate
     TrustTsa {
         #[arg(value_name = "CERTIFICATE", help = "PEM or DER certificate file")]
-        certificate: std::path::PathBuf,
+        certificate: PathBuf,
 
         #[arg(
             long,
@@ -593,142 +276,10 @@ enum TrustCommands {
 #[derive(Subcommand)]
 enum ImageCommands {
     /// Sign a container image with cosign (digest references only)
-    Sign {
-        #[arg(
-            value_name = "IMAGE_REF",
-            help = "Digest reference: registry/repo@sha256:<digest>"
-        )]
-        image_ref: String,
-
-        #[arg(
-            long,
-            value_name = "KEY_URI",
-            help = "Signing key URI (azurekms://...); file paths need --allow-file-key"
-        )]
-        key: String,
-
-        #[arg(
-            long = "annotation",
-            value_name = "K=V",
-            help = "Signature annotation (repeatable); continuum.git.revision defaults to HEAD"
-        )]
-        annotations: Vec<String>,
-
-        #[arg(long, help = "Permit a file-based private key (development only)")]
-        allow_file_key: bool,
-
-        #[arg(
-            long,
-            help = "Disable the clean-tree precondition (enabled by default)"
-        )]
-        no_require_clean_tree: bool,
-
-        #[arg(
-            long = "clean-paths",
-            value_name = "PATH",
-            num_args = 1..,
-            help = "Paths for the clean-tree check (default: whole repository)"
-        )]
-        clean_paths: Vec<String>,
-
-        #[arg(
-            long,
-            value_name = "DIR",
-            help = "Where the signing receipt is written (default: .attest/receipts/)"
-        )]
-        receipt_dir: Option<String>,
-
-        #[arg(long, help = "Sign the receipt with the local ATTEST key")]
-        sign: bool,
-
-        #[arg(
-            long,
-            value_name = "KEY_ID",
-            help = "ATTEST receipt signing key id (see 'attest keys list')"
-        )]
-        receipt_key: Option<String>,
-    },
+    Sign(ImageSignArgs),
 
     /// Verify container image signature and supply-chain content
-    Verify {
-        #[arg(
-            value_name = "IMAGE",
-            help = "Container image to verify; digest form repo@sha256:<digest> \
-                    is mandatory with the supply-chain options"
-        )]
-        image: String,
-
-        #[arg(long, help = "Enforce a structurally valid SPDX SBOM attestation")]
-        require_sbom: bool,
-
-        #[arg(long, help = "Enforce a complete SLSA provenance attestation")]
-        require_provenance: bool,
-
-        #[arg(
-            long,
-            value_name = "HEXSHA",
-            help = "Expected git revision (full object id) bound in provenance \
-                    and signature annotations"
-        )]
-        expected_revision: Option<String>,
-
-        #[arg(
-            long,
-            value_name = "KEY_URI",
-            help = "Verification key: azurekms://... (public key exported first) \
-                    or a public-key file; enables the signature check"
-        )]
-        key: Option<String>,
-
-        #[arg(
-            long,
-            value_name = "IDENTITY",
-            help = "Keyless: the certificate identity the signature must carry (with --certificate-oidc-issuer)"
-        )]
-        certificate_identity: Option<String>,
-
-        #[arg(
-            long,
-            value_name = "ISSUER",
-            help = "Keyless: the OIDC issuer the identity must come from (with --certificate-identity)"
-        )]
-        certificate_oidc_issuer: Option<String>,
-
-        #[arg(
-            long,
-            value_name = "FORMAT",
-            default_value = "text",
-            help = "Report format: text or json"
-        )]
-        format: String,
-
-        #[arg(
-            long,
-            help = "Write a verification receipt (path printed as the last stdout line)"
-        )]
-        receipt: bool,
-
-        #[arg(
-            long,
-            value_name = "DIR",
-            help = "Where the verification receipt is written (default: .attest/receipts/); \
-                    implies --receipt"
-        )]
-        receipt_dir: Option<String>,
-
-        #[arg(
-            long,
-            help = "Sign the receipt with the local ATTEST key; implies --receipt"
-        )]
-        sign_receipt: bool,
-
-        #[arg(
-            long,
-            value_name = "KEY_ID",
-            help = "ATTEST receipt signing key id (see 'attest keys list')"
-        )]
-        receipt_key: Option<String>,
-    },
+    Verify(ImageVerifyArgs),
 
     /// Check image verification configuration
     Config {
@@ -806,19 +357,547 @@ enum CausalCommands {
 }
 
 #[derive(clap::Args)]
+struct RunArgs {
+    #[arg(short, long, value_name = "FILE", help = "Pipeline file path")]
+    pipeline: Option<String>,
+
+    #[arg(
+        long,
+        help = "Run steps under process isolation: resource limits and timeouts are enforced; \
+                network and filesystem access are not. The receipt lists each control and its state"
+    )]
+    verify: bool,
+
+    #[arg(long, help = "Cryptographically sign results")]
+    sign: bool,
+
+    #[arg(
+        long,
+        value_name = "KEY_ID",
+        help = "Signing key id (see 'attest keys list')"
+    )]
+    key: Option<String>,
+
+    #[arg(
+        long,
+        help = "Run the pipeline twice in fresh workspaces and compare output hashes"
+    )]
+    check_reproducibility: bool,
+
+    #[arg(
+        long,
+        help = "Request an RFC 3161 timestamp over the signature (requires --sign)"
+    )]
+    timestamp: bool,
+
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "HTTPS timestamp authority to use with --timestamp"
+    )]
+    tsa: Option<String>,
+
+    #[arg(
+        long,
+        help = "Wrap a single command instead of running a pipeline (no sandbox, no pipeline file)"
+    )]
+    wrap: bool,
+
+    #[arg(
+        long,
+        value_name = "STEP_NAME",
+        help = "Step name recorded in the receipt (required with --wrap)"
+    )]
+    name: Option<String>,
+
+    #[arg(
+        long = "input",
+        value_name = "PATH",
+        help = "Declared input path, repeatable (--wrap only)"
+    )]
+    inputs: Vec<String>,
+
+    #[arg(
+        long = "output",
+        value_name = "PATH",
+        help = "Declared output path, repeatable (--wrap only)"
+    )]
+    outputs: Vec<String>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Workspace root for --wrap (default: current directory)"
+    )]
+    workspace: Option<String>,
+
+    #[arg(
+        last = true,
+        value_name = "COMMAND",
+        help = "Command to execute after `--` (--wrap only)"
+    )]
+    command: Vec<String>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Write build and evidence outcomes as JSON (--wrap only)"
+    )]
+    report: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+struct SignArgs {
+    #[arg(value_name = "RECEIPT", help = "Unsigned receipt file")]
+    receipt: String,
+
+    #[arg(
+        long,
+        value_name = "KEY_ID",
+        help = "Signing key id (see 'attest keys list'); the only private key if omitted"
+    )]
+    key: Option<String>,
+
+    #[arg(long, help = "Request an RFC 3161 timestamp over the signature")]
+    timestamp: bool,
+
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "HTTPS timestamp authority to use with --timestamp"
+    )]
+    tsa: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Write the signed receipt here instead of in place"
+    )]
+    output: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Workspace holding .attest/ (default: current directory)"
+    )]
+    workspace: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct HashArgs {
+    #[arg(
+        long = "input",
+        value_name = "PATH",
+        help = "Declared input path, repeatable (requires --run)"
+    )]
+    inputs: Vec<String>,
+
+    #[arg(
+        long = "output",
+        value_name = "PATH",
+        help = "Declared output path, repeatable"
+    )]
+    outputs: Vec<String>,
+
+    #[arg(
+        long,
+        value_name = "CMD",
+        help = "Command string bound into the input manifest's run: line"
+    )]
+    run: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "STEP",
+        default_value = "hash",
+        help = "Step name used in error messages"
+    )]
+    name: String,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Workspace root (default: current directory)"
+    )]
+    workspace: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct VerifyArgs {
+    #[arg(value_name = "RECEIPT", help = "Receipt file(s) to verify")]
+    receipts: Vec<String>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Verify a self-contained archive (.attest.tar.zst) fully offline"
+    )]
+    archive: Option<String>,
+
+    #[arg(
+        long,
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        help = "Verify Ed25519 signatures (default: true)"
+    )]
+    check_signatures: bool,
+
+    #[arg(
+        long,
+        help = "Recompute the pipeline, step input and step output hashes from the workspace"
+    )]
+    recompute: bool,
+
+    #[arg(
+        long,
+        help = "Accept a revoked key on the receipt's own timestamp, with no independent proof of when it was signed"
+    )]
+    trust_receipt_timestamp: bool,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Workspace root (default: current directory)"
+    )]
+    workspace: Option<String>,
+
+    #[arg(long, value_name = "DIR", help = "Directory of trusted public keys")]
+    trust_store: Option<String>,
+
+    #[arg(
+        long,
+        help = "Never perform network access (all checks are local today)"
+    )]
+    #[allow(dead_code)] // all checks are local today; reserved for future remote lookups
+    offline: bool,
+
+    #[arg(
+        long,
+        value_name = "PROPERTY",
+        help = "Refuse unless this property is established: signature, timestamp, recompute, linkage, trust, success (comma-separated, repeatable)"
+    )]
+    require: Vec<String>,
+
+    #[arg(
+        long,
+        value_name = "BYTES",
+        help = "Refuse an archive larger than this on disk (default 64 MiB)"
+    )]
+    max_archive_bytes: Option<u64>,
+
+    #[arg(
+        long,
+        value_name = "BYTES",
+        help = "Refuse an archive that expands past this (default 512 MiB)"
+    )]
+    max_unpacked_bytes: Option<u64>,
+
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Refuse an archive with more entries than this (default 10000)"
+    )]
+    max_entries: Option<usize>,
+
+    #[arg(
+        long,
+        value_name = "BYTES",
+        help = "Refuse an archive entry larger than this (default 64 MiB)"
+    )]
+    max_entry_bytes: Option<u64>,
+
+    #[arg(
+        long,
+        default_value = "text",
+        help = "Output format: text or json (NDJSON)"
+    )]
+    format: String,
+}
+
+#[derive(clap::Args)]
+struct TimestampArgs {
+    receipt: PathBuf,
+    #[arg(long, default_value = attest::crypto::timestamp::DEFAULT_TSA_URL)]
+    tsa: String,
+    #[arg(long)]
+    output: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+struct ExportArgs {
+    #[command(flatten)]
+    identity: ExportIdentityArgs,
+    #[arg(long, value_name = "RECEIPT", help = "Receipt file to export")]
+    receipt: String,
+
+    #[arg(long, value_name = "FORMAT", help = "Export format (in-toto)")]
+    format: String,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        default_value = "-",
+        help = "Output file, or - for stdout"
+    )]
+    output: String,
+
+    #[arg(
+        long,
+        help = "Export an unsigned receipt as a DSSE envelope without signatures"
+    )]
+    allow_unsigned: bool,
+
+    #[arg(
+        long,
+        value_name = "KEY_ID",
+        help = "Envelope signing key id (see 'attest keys list')"
+    )]
+    key: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Workspace root (default: current directory)"
+    )]
+    workspace: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct ImportArgs {
+    #[command(flatten)]
+    evidence: ImportEvidenceArgs,
+    #[arg(value_name = "STATEMENT", help = "DSSE envelope JSON file")]
+    statement: String,
+
+    #[arg(long, value_name = "FORMAT", help = "Import format (in-toto)")]
+    format: String,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Workspace root (default: current directory)"
+    )]
+    workspace: Option<String>,
+
+    #[arg(long, value_name = "DIR", help = "Directory of trusted public keys")]
+    trust_store: Option<String>,
+
+    #[arg(
+        long,
+        help = "Accept a revoked key on the statement's own finishedOn, with no independent proof of when it was signed"
+    )]
+    trust_statement_time: bool,
+
+    #[arg(
+        long,
+        value_name = "PROPERTY",
+        help = "Refuse unless this property is established: signature (comma-separated, repeatable)"
+    )]
+    require: Vec<String>,
+}
+
+#[derive(clap::Args)]
+struct ImageSignArgs {
+    #[arg(
+        value_name = "IMAGE_REF",
+        help = "Digest reference: registry/repo@sha256:<digest>"
+    )]
+    image_ref: String,
+
+    #[arg(
+        long,
+        value_name = "KEY_URI",
+        help = "Signing key URI (azurekms://...); file paths need --allow-file-key"
+    )]
+    key: String,
+
+    #[arg(
+        long = "annotation",
+        value_name = "K=V",
+        help = "Signature annotation (repeatable); continuum.git.revision defaults to HEAD"
+    )]
+    annotations: Vec<String>,
+
+    #[arg(long, help = "Permit a file-based private key (development only)")]
+    allow_file_key: bool,
+
+    #[arg(
+        long,
+        help = "Disable the clean-tree precondition (enabled by default)"
+    )]
+    no_require_clean_tree: bool,
+
+    #[arg(
+        long = "clean-paths",
+        value_name = "PATH",
+        num_args = 1..,
+        help = "Paths for the clean-tree check (default: whole repository)"
+    )]
+    clean_paths: Vec<String>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Where the signing receipt is written (default: .attest/receipts/)"
+    )]
+    receipt_dir: Option<String>,
+
+    #[arg(long, help = "Sign the receipt with the local ATTEST key")]
+    sign: bool,
+
+    #[arg(
+        long,
+        value_name = "KEY_ID",
+        help = "ATTEST receipt signing key id (see 'attest keys list')"
+    )]
+    receipt_key: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct ImageVerifyArgs {
+    #[arg(
+        value_name = "IMAGE",
+        help = "Container image to verify; digest form repo@sha256:<digest> \
+                is mandatory with the supply-chain options"
+    )]
+    image: String,
+
+    #[arg(long, help = "Enforce a structurally valid SPDX SBOM attestation")]
+    require_sbom: bool,
+
+    #[arg(long, help = "Enforce a complete SLSA provenance attestation")]
+    require_provenance: bool,
+
+    #[arg(
+        long,
+        value_name = "HEXSHA",
+        help = "Expected git revision (full object id) bound in provenance \
+                and signature annotations"
+    )]
+    expected_revision: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "KEY_URI",
+        help = "Verification key: azurekms://... (public key exported first) \
+                or a public-key file; enables the signature check"
+    )]
+    key: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "IDENTITY",
+        help = "Keyless: the certificate identity the signature must carry (with --certificate-oidc-issuer)"
+    )]
+    certificate_identity: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "ISSUER",
+        help = "Keyless: the OIDC issuer the identity must come from (with --certificate-identity)"
+    )]
+    certificate_oidc_issuer: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        default_value = "text",
+        help = "Report format: text or json"
+    )]
+    format: String,
+
+    #[arg(
+        long,
+        help = "Write a verification receipt (path printed as the last stdout line)"
+    )]
+    receipt: bool,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Where the verification receipt is written (default: .attest/receipts/); \
+                implies --receipt"
+    )]
+    receipt_dir: Option<String>,
+
+    #[arg(
+        long,
+        help = "Sign the receipt with the local ATTEST key; implies --receipt"
+    )]
+    sign_receipt: bool,
+
+    #[arg(
+        long,
+        value_name = "KEY_ID",
+        help = "ATTEST receipt signing key id (see 'attest keys list')"
+    )]
+    receipt_key: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct EvidencePackArgs {
+    receipt: PathBuf,
+    #[arg(long)]
+    output: PathBuf,
+    #[arg(long, default_value = ".")]
+    workspace: PathBuf,
+    #[arg(long)]
+    identity_bundle: Option<PathBuf>,
+    #[arg(long, help = "Capsule manifest referenced by the receipt (repeatable)")]
+    capsule_manifest: Vec<PathBuf>,
+    #[arg(
+        long,
+        help = "Retained private log-publication record; enables evidence v3"
+    )]
+    publication: Option<PathBuf>,
+    #[arg(
+        long,
+        requires = "publication",
+        help = "Retained checkpoint comparison material"
+    )]
+    log_consistency: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+struct EvidenceVerifyArgs {
+    archive: PathBuf,
+    #[arg(long, help = "Recipient's independently provisioned trust store")]
+    trust_store: PathBuf,
+    #[arg(
+        long,
+        help = "Recipient's JSON workflow policy and local Sigstore trust root"
+    )]
+    identity_policy: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Also verify separately distributed artifacts under this directory"
+    )]
+    artifact_root: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Recipient's required properties (default: signature,success,artifacts,capsule,linkage; comma-separated, repeatable)"
+    )]
+    require: Vec<String>,
+    #[arg(long, default_value = "text", value_parser = ["text", "json"])]
+    format: String,
+    #[command(flatten)]
+    log: LogVerificationArgs,
+}
+
+#[derive(clap::Args)]
 struct CausalPublishArgs {
     #[arg(long)]
-    receipt: std::path::PathBuf,
+    receipt: PathBuf,
     #[arg(long)]
-    log_config: std::path::PathBuf,
+    log_config: PathBuf,
     #[arg(
         short,
         long,
         help = "Private retained publication record; matching records can resume"
     )]
-    output: std::path::PathBuf,
+    output: PathBuf,
     #[arg(long, default_value = ".attest/trust")]
-    trust_store: std::path::PathBuf,
+    trust_store: PathBuf,
     #[arg(long, value_parser = ["required", "optional"], help = "Explicitly choose whether unconfirmed inclusion fails this command")]
     publication_policy: String,
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=120))]
@@ -830,13 +909,13 @@ struct CausalPublishArgs {
 #[derive(clap::Args)]
 struct ConsistencyFetchArgs {
     #[arg(long)]
-    first_checkpoint: std::path::PathBuf,
+    first_checkpoint: PathBuf,
     #[arg(long)]
-    second_checkpoint: std::path::PathBuf,
+    second_checkpoint: PathBuf,
     #[arg(long)]
-    log_config: std::path::PathBuf,
+    log_config: PathBuf,
     #[arg(short, long)]
-    output: std::path::PathBuf,
+    output: PathBuf,
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=120))]
     timeout_secs: u64,
 }
@@ -844,19 +923,19 @@ struct ConsistencyFetchArgs {
 #[derive(clap::Args)]
 struct ExportIdentityArgs {
     #[arg(long, requires = "identity_policy")]
-    identity_bundle: Option<std::path::PathBuf>,
+    identity_bundle: Option<PathBuf>,
     #[arg(long, requires = "identity_bundle")]
-    identity_policy: Option<std::path::PathBuf>,
+    identity_policy: Option<PathBuf>,
     #[arg(long)]
-    trust_store: Option<std::path::PathBuf>,
+    trust_store: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
 struct ImportEvidenceArgs {
     #[arg(long)]
-    identity_policy: Option<std::path::PathBuf>,
+    identity_policy: Option<PathBuf>,
     #[arg(long)]
-    artifact_root: Option<std::path::PathBuf>,
+    artifact_root: Option<PathBuf>,
     #[arg(long, default_value = "text", value_parser = ["text", "json"])]
     report: String,
 }
@@ -867,76 +946,32 @@ struct LogVerificationArgs {
         long,
         help = "Recipient's independently configured log origin and verifier key"
     )]
-    log_trust: Option<std::path::PathBuf>,
+    log_trust: Option<PathBuf>,
     #[arg(
         long,
         requires = "log_trust",
         help = "Recipient's retained or independently obtained signed checkpoint"
     )]
-    log_checkpoint: Option<std::path::PathBuf>,
+    log_checkpoint: Option<PathBuf>,
     #[arg(long, requires_all = ["log_trust", "log_checkpoint"], help = "Explicit checkpoint comparison file, overriding an archived copy")]
-    log_consistency: Option<std::path::PathBuf>,
+    log_consistency: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
 enum EvidenceCommands {
     /// Package a signed receipt and its declared artifacts for offline transfer
-    Pack {
-        receipt: std::path::PathBuf,
-        #[arg(long)]
-        output: std::path::PathBuf,
-        #[arg(long, default_value = ".")]
-        workspace: std::path::PathBuf,
-        #[arg(long)]
-        identity_bundle: Option<std::path::PathBuf>,
-        #[arg(long, help = "Capsule manifest referenced by the receipt (repeatable)")]
-        capsule_manifest: Vec<std::path::PathBuf>,
-        #[arg(
-            long,
-            help = "Retained private log-publication record; enables evidence v3"
-        )]
-        publication: Option<std::path::PathBuf>,
-        #[arg(
-            long,
-            requires = "publication",
-            help = "Retained checkpoint comparison material"
-        )]
-        log_consistency: Option<std::path::PathBuf>,
-    },
+    Pack(EvidencePackArgs),
     /// Require trusted signature, successful build and matching artifact bytes
-    Verify {
-        archive: std::path::PathBuf,
-        #[arg(long, help = "Recipient's independently provisioned trust store")]
-        trust_store: std::path::PathBuf,
-        #[arg(
-            long,
-            help = "Recipient's JSON workflow policy and local Sigstore trust root"
-        )]
-        identity_policy: Option<std::path::PathBuf>,
-        #[arg(
-            long,
-            help = "Also verify separately distributed artifacts under this directory"
-        )]
-        artifact_root: Option<std::path::PathBuf>,
-        #[arg(
-            long,
-            help = "Recipient's required properties (default: signature,success,artifacts,capsule,linkage; comma-separated, repeatable)"
-        )]
-        require: Vec<String>,
-        #[arg(long, default_value = "text", value_parser = ["text", "json"])]
-        format: String,
-        #[command(flatten)]
-        log: LogVerificationArgs,
-    },
+    Verify(EvidenceVerifyArgs),
 }
 
 #[derive(Subcommand)]
 enum IdentityCommands {
     /// Sign the exact receipt bytes using cosign v3 and the CI's OIDC identity
     Sign {
-        receipt: std::path::PathBuf,
+        receipt: PathBuf,
         #[arg(long)]
-        bundle: std::path::PathBuf,
+        bundle: PathBuf,
         #[arg(
             long,
             help = "Environment variable holding an OIDC token (e.g. GitLab)"
@@ -948,11 +983,17 @@ enum IdentityCommands {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    init_logging(cli.quiet, cli.verbose);
+    let attest = AttestCore::new().await?;
+    let code = dispatch(&attest, cli.command).await?;
+    std::process::exit(code)
+}
 
-    // Setup logging based on verbosity flags
-    let level = if cli.quiet {
+/// Setup logging based on verbosity flags
+fn init_logging(quiet: bool, verbose: bool) {
+    let level = if quiet {
         "error"
-    } else if cli.verbose {
+    } else if verbose {
         "debug"
     } else {
         "info"
@@ -965,640 +1006,395 @@ async fn main() -> Result<()> {
         .with_file(false)
         .with_line_number(false)
         .init();
+}
 
-    let attest = AttestCore::new().await?;
+/// Run one command and return its exit code. An `Err` is reported by the
+/// runtime and exits 1.
+async fn dispatch(attest: &AttestCore, command: Commands) -> Result<i32> {
+    Ok(match command {
+        Commands::Init => exit_code(attest.init().await.map(|()| 0)),
+        Commands::Evidence { action } => handle_evidence(action),
+        Commands::Identity { action } => handle_identity(action),
+        Commands::Run(args) => handle_run(attest, args).await,
+        Commands::Sign(args) => handle_sign(args),
+        Commands::Keys { action } => handle_keys(action),
+        Commands::Trust { action } => handle_trust(action),
+        Commands::Hash(args) => handle_hash(args),
+        Commands::Capsule { action } => handle_capsule(action),
+        Commands::Verify(args) => handle_verify(args),
+        Commands::Timestamp(args) => handle_timestamp(args),
+        Commands::Export(args) => handle_export(args),
+        Commands::Import(args) => handle_import(args),
+        Commands::Image { action } => handle_image(action),
+        Commands::Causal { action } => handle_causal(action).await?,
+    })
+}
 
-    match cli.command {
-        Commands::Evidence { action } => std::process::exit(handle_evidence(action)),
-        Commands::Identity { action } => {
-            let IdentityCommands::Sign {
-                receipt,
-                bundle,
-                identity_token_env,
-            } = action;
-            let result = (|| -> Result<()> {
-                let token = identity_token_env
-                    .map(|name| {
-                        std::env::var(&name).map_err(|_| {
-                            anyhow::anyhow!("OIDC token environment variable is missing or invalid")
-                        })
-                    })
-                    .transpose()?;
-                attest::identity::sign_receipt_identity(&receipt, &bundle, token.as_deref())?;
-                Ok(())
-            })();
-            match result {
-                Ok(()) => std::process::exit(0),
-                Err(error) => {
-                    eprintln!("error: workflow identity signing failed: {error:#}");
-                    std::process::exit(2);
-                }
-            }
+/// Report an operational error: it goes to stderr and the command exits 2.
+fn operational_error(error: impl std::fmt::Display) -> i32 {
+    eprintln!("error: {error:#}");
+    2
+}
+
+/// The exit code of a command whose every error is operational.
+fn exit_code(result: Result<i32>) -> i32 {
+    result.unwrap_or_else(operational_error)
+}
+
+/// Print a one-line result, or report why there is none.
+fn print_line(result: Result<String>) -> i32 {
+    exit_code(result.map(|line| {
+        println!("{line}");
+        0
+    }))
+}
+
+/// The `--workspace` directory, or the current one.
+fn workspace_or_current(workspace: Option<String>) -> PathBuf {
+    workspace
+        .map(PathBuf::from)
+        .map_or_else(std::env::current_dir, Ok)
+        .unwrap_or_else(|e| {
+            eprintln!("error: cannot determine working directory: {e}");
+            std::process::exit(2);
+        })
+}
+
+/// The authority to ask for a timestamp, when one was requested.
+fn requested_tsa(timestamp: bool, tsa: Option<String>) -> Option<String> {
+    timestamp.then(|| tsa.unwrap_or_else(|| attest::crypto::timestamp::DEFAULT_TSA_URL.to_string()))
+}
+
+/// Whether `value` names one of the two report formats.
+fn is_report_format(value: &str) -> bool {
+    value == "text" || value == "json"
+}
+
+fn handle_identity(action: IdentityCommands) -> i32 {
+    let IdentityCommands::Sign {
+        receipt,
+        bundle,
+        identity_token_env,
+    } = action;
+    let token = identity_token_env
+        .map(|name| {
+            std::env::var(&name).map_err(|_| {
+                anyhow::anyhow!("OIDC token environment variable is missing or invalid")
+            })
+        })
+        .transpose();
+    let signed = token.and_then(|token| {
+        attest::identity::sign_receipt_identity(&receipt, &bundle, token.as_deref())
+    });
+    match signed {
+        Ok(_) => 0,
+        Err(error) => {
+            eprintln!("error: workflow identity signing failed: {error:#}");
+            2
         }
-        Commands::Init => match attest.init().await {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                eprintln!("error: {:#}", err);
-                std::process::exit(2);
-            }
-        },
+    }
+}
 
-        Commands::Run {
-            pipeline,
-            verify,
-            sign,
-            key,
-            check_reproducibility,
-            timestamp,
-            tsa,
-            wrap,
+/// Every rule an `attest run` command line must meet before anything runs:
+/// a wrapped command, a pipeline, or a pipeline replayed for
+/// reproducibility all pass through here.
+fn run_prerequisites(args: &RunArgs) -> Vec<Prerequisite> {
+    vec![
+        Prerequisite {
+            option: "--timestamp",
+            given: args.timestamp,
+            requires: "--sign",
+            met: args.sign,
+            why: "there is no signature to timestamp",
+        },
+        Prerequisite {
+            option: "--key",
+            given: args.key.is_some(),
+            requires: "--sign",
+            met: args.sign,
+            why: "a key was named but nothing would be signed",
+        },
+        Prerequisite {
+            option: "--tsa",
+            given: args.tsa.is_some(),
+            requires: "--timestamp",
+            met: args.timestamp,
+            why: "an authority was named but no timestamp was requested",
+        },
+        Prerequisite {
+            option: "--wrap",
+            given: args.wrap,
+            requires: "--name <STEP_NAME>",
+            met: args.name.is_some(),
+            why: "the receipt records the wrapped command under a step name",
+        },
+        Prerequisite {
+            option: "--wrap",
+            given: args.wrap,
+            requires: "a command after `--`",
+            met: !args.command.is_empty(),
+            why: "there is nothing to wrap otherwise",
+        },
+        Prerequisite {
+            option: "--name",
+            given: args.name.is_some(),
+            requires: "--wrap",
+            met: args.wrap,
+            why: "a pipeline run takes step names from the pipeline file",
+        },
+        Prerequisite {
+            option: "--input",
+            given: !args.inputs.is_empty(),
+            requires: "--wrap",
+            met: args.wrap,
+            why: "a pipeline run declares inputs in the pipeline file",
+        },
+        Prerequisite {
+            option: "--output",
+            given: !args.outputs.is_empty(),
+            requires: "--wrap",
+            met: args.wrap,
+            why: "a pipeline run declares outputs in the pipeline file",
+        },
+        Prerequisite {
+            option: "--workspace",
+            given: args.workspace.is_some(),
+            requires: "--wrap",
+            met: args.wrap,
+            why: "a pipeline run uses the current directory",
+        },
+        Prerequisite {
+            option: "a command after `--`",
+            given: !args.command.is_empty(),
+            requires: "--wrap",
+            met: args.wrap,
+            why: "a pipeline run takes its commands from the pipeline file",
+        },
+        Prerequisite {
+            option: "--check-reproducibility",
+            given: args.check_reproducibility,
+            requires: "a pipeline run, not --wrap",
+            met: !args.wrap,
+            why: "a wrapped command runs once; there is nothing to replay",
+        },
+        Prerequisite {
+            option: "--pipeline",
+            given: args.pipeline.is_some(),
+            requires: "a pipeline run, not --wrap",
+            met: !args.wrap,
+            why: "--wrap takes a command, not a pipeline file",
+        },
+        Prerequisite {
+            option: "--verify",
+            given: args.verify,
+            requires: "a pipeline run, not --wrap",
+            met: !args.wrap,
+            why: "--wrap runs without a sandbox",
+        },
+        Prerequisite {
+            option: "--report",
+            given: args.report.is_some(),
+            requires: "--wrap",
+            met: args.wrap,
+            why: "a wrap report describes one existing build command",
+        },
+    ]
+}
+
+async fn handle_run(attest: &AttestCore, args: RunArgs) -> i32 {
+    refuse_unmet(&run_prerequisites(&args));
+    if args.wrap {
+        return handle_wrap(args);
+    }
+    let config = attest::executor::ExecutorConfig {
+        isolated: args.verify,
+        sign_results: args.sign,
+        max_parallel: num_cpus::get(),
+        deterministic: true,
+        container_image: None,
+        container_runtime: None,
+        sandbox_config: None,
+        hermetic_env: false,
+    };
+    let tsa_url = requested_tsa(args.timestamp, args.tsa);
+    let (pipeline, key, tsa) = (
+        args.pipeline.as_deref(),
+        args.key.as_deref(),
+        tsa_url.as_deref(),
+    );
+    exit_code(if args.check_reproducibility {
+        attest
+            .run_pipeline_check_reproducibility(pipeline, config, key, tsa)
+            .await
+    } else {
+        attest.run_pipeline(pipeline, config, key, tsa).await
+    })
+}
+
+fn handle_wrap(args: RunArgs) -> i32 {
+    let options = attest::wrap::WrapOptions {
+        // Guaranteed by the rules above, as is a non-empty command.
+        name: args.name.unwrap_or_default(),
+        inputs: args.inputs.iter().map(PathBuf::from).collect(),
+        outputs: args.outputs.iter().map(PathBuf::from).collect(),
+        sign: args.sign,
+        key: args.key,
+        tsa: requested_tsa(args.timestamp, args.tsa),
+        workspace: workspace_or_current(args.workspace),
+    };
+    exit_code(attest::wrap::run_wrap_with_report(
+        &args.command,
+        &options,
+        args.report.as_deref(),
+    ))
+}
+
+fn handle_sign(args: SignArgs) -> i32 {
+    refuse_unmet(&[Prerequisite {
+        option: "--tsa",
+        given: args.tsa.is_some(),
+        requires: "--timestamp",
+        met: args.timestamp,
+        why: "an authority was named but no timestamp was requested",
+    }]);
+    let workspace = workspace_or_current(args.workspace);
+    let tsa_url = requested_tsa(args.timestamp, args.tsa);
+    exit_code(attest::core::sign_receipt_file(
+        &workspace,
+        Path::new(&args.receipt),
+        args.key.as_deref(),
+        tsa_url.as_deref(),
+        args.output.as_deref().map(Path::new),
+    ))
+}
+
+fn handle_timestamp(args: TimestampArgs) -> i32 {
+    match attest::core::timestamp_receipt_file(&args.receipt, &args.tsa, args.output.as_deref()) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: timestamping failed: {error:#}");
+            2
+        }
+    }
+}
+
+fn handle_hash(args: HashArgs) -> i32 {
+    let workspace = workspace_or_current(args.workspace);
+    let inputs: Vec<PathBuf> = args.inputs.iter().map(PathBuf::from).collect();
+    let outputs: Vec<PathBuf> = args.outputs.iter().map(PathBuf::from).collect();
+    let result = match &args.run {
+        None if !outputs.is_empty() && inputs.is_empty() => {
+            attest::hashing::hash_outputs(&workspace, &args.name, &outputs)
+        }
+        Some(run) if outputs.is_empty() => {
+            attest::hashing::hash_inputs(&workspace, &args.name, run, &inputs)
+        }
+        _ => {
+            eprintln!(
+                "error: use either --output <PATH>... (output manifest) or --run <CMD> [--input <PATH>]... (input manifest)"
+            );
+            return 2;
+        }
+    };
+    match result {
+        Ok(hash) => {
+            println!("{hash}");
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+fn handle_capsule(action: CapsuleCommands) -> i32 {
+    match action {
+        CapsuleCommands::Init {
+            image,
             name,
-            inputs,
-            outputs,
+            workspace,
+        } => capsule_init(&workspace_or_current(workspace), &name, &image),
+        CapsuleCommands::Run {
+            name,
             workspace,
             command,
-            report,
         } => {
-            // Before anything runs, once, for every way a run can happen:
-            // a wrapped command, a pipeline, or a pipeline replayed for
-            // reproducibility all pass through here.
-            refuse_unmet(&[
-                Prerequisite {
-                    option: "--timestamp",
-                    given: timestamp,
-                    requires: "--sign",
-                    met: sign,
-                    why: "there is no signature to timestamp",
-                },
-                Prerequisite {
-                    option: "--key",
-                    given: key.is_some(),
-                    requires: "--sign",
-                    met: sign,
-                    why: "a key was named but nothing would be signed",
-                },
-                Prerequisite {
-                    option: "--tsa",
-                    given: tsa.is_some(),
-                    requires: "--timestamp",
-                    met: timestamp,
-                    why: "an authority was named but no timestamp was requested",
-                },
-                Prerequisite {
-                    option: "--wrap",
-                    given: wrap,
-                    requires: "--name <STEP_NAME>",
-                    met: name.is_some(),
-                    why: "the receipt records the wrapped command under a step name",
-                },
-                Prerequisite {
-                    option: "--wrap",
-                    given: wrap,
-                    requires: "a command after `--`",
-                    met: !command.is_empty(),
-                    why: "there is nothing to wrap otherwise",
-                },
-                Prerequisite {
-                    option: "--name",
-                    given: name.is_some(),
-                    requires: "--wrap",
-                    met: wrap,
-                    why: "a pipeline run takes step names from the pipeline file",
-                },
-                Prerequisite {
-                    option: "--input",
-                    given: !inputs.is_empty(),
-                    requires: "--wrap",
-                    met: wrap,
-                    why: "a pipeline run declares inputs in the pipeline file",
-                },
-                Prerequisite {
-                    option: "--output",
-                    given: !outputs.is_empty(),
-                    requires: "--wrap",
-                    met: wrap,
-                    why: "a pipeline run declares outputs in the pipeline file",
-                },
-                Prerequisite {
-                    option: "--workspace",
-                    given: workspace.is_some(),
-                    requires: "--wrap",
-                    met: wrap,
-                    why: "a pipeline run uses the current directory",
-                },
-                Prerequisite {
-                    option: "a command after `--`",
-                    given: !command.is_empty(),
-                    requires: "--wrap",
-                    met: wrap,
-                    why: "a pipeline run takes its commands from the pipeline file",
-                },
-                Prerequisite {
-                    option: "--check-reproducibility",
-                    given: check_reproducibility,
-                    requires: "a pipeline run, not --wrap",
-                    met: !wrap,
-                    why: "a wrapped command runs once; there is nothing to replay",
-                },
-                Prerequisite {
-                    option: "--pipeline",
-                    given: pipeline.is_some(),
-                    requires: "a pipeline run, not --wrap",
-                    met: !wrap,
-                    why: "--wrap takes a command, not a pipeline file",
-                },
-                Prerequisite {
-                    option: "--verify",
-                    given: verify,
-                    requires: "a pipeline run, not --wrap",
-                    met: !wrap,
-                    why: "--wrap runs without a sandbox",
-                },
-            ]);
-            refuse_unmet(&[Prerequisite {
-                option: "--report",
-                given: report.is_some(),
-                requires: "--wrap",
-                met: wrap,
-                why: "a wrap report describes one existing build command",
-            }]);
-            if wrap {
-                // Both guaranteed by the rules above.
-                let name = name.unwrap_or_default();
-                let workspace = workspace
-                    .map(std::path::PathBuf::from)
-                    .map_or_else(std::env::current_dir, Ok)
-                    .unwrap_or_else(|e| {
-                        eprintln!("error: cannot determine working directory: {e}");
-                        std::process::exit(2);
-                    });
-                let options = attest::wrap::WrapOptions {
-                    name,
-                    inputs: inputs.iter().map(std::path::PathBuf::from).collect(),
-                    outputs: outputs.iter().map(std::path::PathBuf::from).collect(),
-                    sign,
-                    key,
-                    tsa: timestamp.then(|| {
-                        tsa.clone().unwrap_or_else(|| {
-                            attest::crypto::timestamp::DEFAULT_TSA_URL.to_string()
-                        })
-                    }),
-                    workspace,
-                };
-                match attest::wrap::run_wrap_with_report(&command, &options, report.as_deref()) {
-                    Ok(code) => std::process::exit(code),
-                    Err(e) => {
-                        eprintln!("error: {e:#}");
-                        std::process::exit(2);
-                    }
-                }
+            if command.is_empty() {
+                eprintln!("error: capsule run requires a command after `--`");
+                return 2;
             }
-            let config = attest::executor::ExecutorConfig {
-                isolated: verify,
-                sign_results: sign,
-                max_parallel: num_cpus::get(),
-                deterministic: true,
-                container_image: None,
-                container_runtime: None,
-                sandbox_config: None,
-                hermetic_env: false,
-            };
-            let tsa_url = timestamp.then(|| {
-                tsa.clone()
-                    .unwrap_or_else(|| attest::crypto::timestamp::DEFAULT_TSA_URL.to_string())
-            });
-
-            let outcome = if check_reproducibility {
-                attest
-                    .run_pipeline_check_reproducibility(
-                        pipeline.as_deref(),
-                        config,
-                        key.as_deref(),
-                        tsa_url.as_deref(),
-                    )
-                    .await
-            } else {
-                attest
-                    .run_pipeline(
-                        pipeline.as_deref(),
-                        config,
-                        key.as_deref(),
-                        tsa_url.as_deref(),
-                    )
-                    .await
-            };
-            match outcome {
-                Ok(code) => std::process::exit(code),
-                Err(err) => {
-                    eprintln!("error: {:#}", err);
-                    std::process::exit(2);
-                }
-            }
+            attest::capsule::run(&workspace_or_current(workspace), &name, &command).unwrap_or_else(
+                |e| {
+                    eprintln!("error: {e}");
+                    2
+                },
+            )
         }
-
-        Commands::Verify {
-            receipts,
-            archive,
-            check_signatures,
-            recompute,
-            trust_receipt_timestamp,
-            workspace,
-            trust_store,
-            offline,
-            require,
-            max_archive_bytes,
-            max_unpacked_bytes,
-            max_entries,
-            max_entry_bytes,
-            format,
-        } => {
-            let mut limits = attest::archive::ArchiveLimits::default();
-            if let Some(v) = max_archive_bytes {
-                limits.compressed = v;
-            }
-            if let Some(v) = max_unpacked_bytes {
-                limits.decompressed = v;
-            }
-            if let Some(v) = max_entries {
-                limits.entries = v;
-            }
-            if let Some(v) = max_entry_bytes {
-                limits.entry = v;
-            }
-            let code = handle_verify(
-                receipts,
-                archive,
-                check_signatures,
-                recompute,
-                trust_receipt_timestamp,
-                workspace,
-                trust_store,
-                offline,
-                require,
-                limits,
-                format,
-            );
-            std::process::exit(code);
-        }
-
-        Commands::Sign {
-            receipt,
-            key,
-            timestamp,
-            tsa,
-            output,
-            workspace,
-        } => {
-            refuse_unmet(&[Prerequisite {
-                option: "--tsa",
-                given: tsa.is_some(),
-                requires: "--timestamp",
-                met: timestamp,
-                why: "an authority was named but no timestamp was requested",
-            }]);
-            let workspace = workspace
-                .map(std::path::PathBuf::from)
-                .map_or_else(std::env::current_dir, Ok)
-                .unwrap_or_else(|e| {
-                    eprintln!("error: cannot determine working directory: {e}");
-                    std::process::exit(2);
-                });
-            let tsa_url = timestamp.then(|| {
-                tsa.clone()
-                    .unwrap_or_else(|| attest::crypto::timestamp::DEFAULT_TSA_URL.to_string())
-            });
-            match attest::core::sign_receipt_file(
-                &workspace,
-                std::path::Path::new(&receipt),
-                key.as_deref(),
-                tsa_url.as_deref(),
-                output.as_deref().map(std::path::Path::new),
-            ) {
-                Ok(code) => std::process::exit(code),
-                Err(err) => {
-                    eprintln!("error: {err:#}");
-                    std::process::exit(2);
-                }
-            }
-        }
-
-        Commands::Trust { action } => std::process::exit(handle_trust(action)),
-
-        Commands::Keys { action } => {
-            let code = handle_keys(action);
-            std::process::exit(code);
-        }
-
-        Commands::Timestamp {
-            receipt,
-            tsa,
-            output,
-        } => match attest::core::timestamp_receipt_file(&receipt, &tsa, output.as_deref()) {
-            Ok(code) => std::process::exit(code),
-            Err(error) => {
-                eprintln!("error: timestamping failed: {error:#}");
-                std::process::exit(2);
-            }
-        },
-
-        Commands::Export {
-            identity,
-            receipt,
-            format,
-            output,
-            allow_unsigned,
-            key,
-            workspace,
-        } => {
-            let code = handle_export(
-                receipt,
-                format,
-                output,
-                allow_unsigned,
-                key,
-                workspace,
-                identity,
-            );
-            std::process::exit(code);
-        }
-
-        Commands::Hash {
-            inputs,
-            outputs,
-            run,
-            name,
-            workspace,
-        } => {
-            let workspace = match workspace.map(std::path::PathBuf::from) {
-                Some(dir) => dir,
-                None => std::env::current_dir().unwrap_or_else(|e| {
-                    eprintln!("error: cannot determine working directory: {e}");
-                    std::process::exit(2);
-                }),
-            };
-            let input_paths: Vec<std::path::PathBuf> =
-                inputs.iter().map(std::path::PathBuf::from).collect();
-            let output_paths: Vec<std::path::PathBuf> =
-                outputs.iter().map(std::path::PathBuf::from).collect();
-            let result = if !output_paths.is_empty() && input_paths.is_empty() && run.is_none() {
-                attest::hashing::hash_outputs(&workspace, &name, &output_paths)
-            } else if run.is_some() && output_paths.is_empty() {
-                let run = run.unwrap_or_default();
-                attest::hashing::hash_inputs(&workspace, &name, &run, &input_paths)
-            } else {
-                eprintln!(
-                    "error: use either --output <PATH>... (output manifest) or --run <CMD> [--input <PATH>]... (input manifest)"
-                );
-                std::process::exit(2);
-            };
-            match result {
-                Ok(hash) => {
-                    println!("{hash}");
-                    std::process::exit(0);
+        CapsuleCommands::Hash { name, workspace } => {
+            match attest::capsule::load(&workspace_or_current(workspace), &name) {
+                Ok(manifest) => {
+                    println!("{}", manifest.capsule_hash.unwrap_or_default());
+                    0
                 }
                 Err(e) => {
                     eprintln!("error: {e}");
-                    std::process::exit(1);
+                    1
                 }
             }
         }
-
-        Commands::Capsule { action } => {
-            let resolve_workspace = |workspace: Option<String>| -> std::path::PathBuf {
-                match workspace.map(std::path::PathBuf::from) {
-                    Some(dir) => dir,
-                    None => std::env::current_dir().unwrap_or_else(|e| {
-                        eprintln!("error: cannot determine working directory: {e}");
-                        std::process::exit(2);
-                    }),
-                }
-            };
-            match action {
-                CapsuleCommands::Init {
-                    image,
-                    name,
-                    workspace,
-                } => {
-                    let workspace = resolve_workspace(workspace);
-                    match attest::capsule::init(&workspace, &name, &image) {
-                        Ok(path) => {
-                            println!("capsule '{name}' written to {}", path.display());
-                            std::process::exit(0);
-                        }
-                        Err(e) => {
-                            eprintln!("error: {e}");
-                            // Tag references are a usage error (exit 2).
-                            let code = if e
-                                .downcast_ref::<attest::capsule::CapsuleError>()
-                                .is_some_and(|err| {
-                                    matches!(err, attest::capsule::CapsuleError::TagReference(_))
-                                }) {
-                                2
-                            } else {
-                                1
-                            };
-                            std::process::exit(code);
-                        }
-                    }
-                }
-                CapsuleCommands::Run {
-                    name,
-                    workspace,
-                    command,
-                } => {
-                    if command.is_empty() {
-                        eprintln!("error: capsule run requires a command after `--`");
-                        std::process::exit(2);
-                    }
-                    let workspace = resolve_workspace(workspace);
-                    match attest::capsule::run(&workspace, &name, &command) {
-                        Ok(code) => std::process::exit(code),
-                        Err(e) => {
-                            eprintln!("error: {e}");
-                            std::process::exit(2);
-                        }
-                    }
-                }
-                CapsuleCommands::Hash { name, workspace } => {
-                    let workspace = resolve_workspace(workspace);
-                    match attest::capsule::load(&workspace, &name) {
-                        Ok(manifest) => {
-                            println!("{}", manifest.capsule_hash.unwrap_or_default());
-                            std::process::exit(0);
-                        }
-                        Err(e) => {
-                            eprintln!("error: {e}");
-                            std::process::exit(1);
-                        }
-                    }
-                }
-            }
-        }
-
-        Commands::Import {
-            evidence,
-            statement,
-            format,
-            workspace,
-            trust_store,
-            trust_statement_time,
-            require,
-        } => {
-            let code = handle_import(
-                statement,
-                format,
-                workspace,
-                trust_store,
-                trust_statement_time,
-                require,
-                evidence,
-            );
-            std::process::exit(code);
-        }
-
-        Commands::Image { action } => {
-            match action {
-                ImageCommands::Sign {
-                    image_ref,
-                    key,
-                    annotations,
-                    allow_file_key,
-                    no_require_clean_tree,
-                    clean_paths,
-                    receipt_dir,
-                    sign,
-                    receipt_key,
-                } => {
-                    refuse_unmet(&[Prerequisite {
-                        option: "--receipt-key",
-                        given: receipt_key.is_some(),
-                        requires: "--sign",
-                        met: sign,
-                        why: "a key was named but the signing receipt would not be signed",
-                    }]);
-                    let code = handle_image_sign(
-                        image_ref,
-                        key,
-                        annotations,
-                        allow_file_key,
-                        no_require_clean_tree,
-                        clean_paths,
-                        receipt_dir,
-                        sign,
-                        receipt_key,
-                    );
-                    std::process::exit(code);
-                }
-                ImageCommands::Verify {
-                    image,
-                    require_sbom,
-                    require_provenance,
-                    expected_revision,
-                    key,
-                    certificate_identity,
-                    certificate_oidc_issuer,
-                    format,
-                    receipt,
-                    receipt_dir,
-                    sign_receipt,
-                    receipt_key,
-                } => {
-                    let signature_requested = key.is_some()
-                        || (certificate_identity.is_some() && certificate_oidc_issuer.is_some());
-                    let anything_requested = require_sbom
-                        || require_provenance
-                        || expected_revision.is_some()
-                        || signature_requested;
-                    refuse_unmet(&[
-                    Prerequisite {
-                        option: "--receipt-key",
-                        given: receipt_key.is_some(),
-                        requires: "--sign-receipt",
-                        met: sign_receipt,
-                        why: "a key was named but the verification receipt would not be signed",
-                    },
-                    Prerequisite {
-                        option: "--certificate-identity",
-                        given: certificate_identity.is_some(),
-                        requires: "--certificate-oidc-issuer",
-                        met: certificate_oidc_issuer.is_some(),
-                        why: "an identity is only meaningful from a named issuer",
-                    },
-                    Prerequisite {
-                        option: "--certificate-oidc-issuer",
-                        given: certificate_oidc_issuer.is_some(),
-                        requires: "--certificate-identity",
-                        met: certificate_identity.is_some(),
-                        why: "an issuer alone would accept any identity it issued",
-                    },
-                    Prerequisite {
-                        option: "--key",
-                        given: key.is_some(),
-                        requires: "no --certificate-identity",
-                        met: certificate_identity.is_none(),
-                        why: "a signature is verified against a key or against an identity, not both",
-                    },
-                    Prerequisite {
-                        option: "image verify",
-                        given: true,
-                        requires: "at least one property to establish",
-                        met: anything_requested,
-                        why: "pass --key or --certificate-identity with --certificate-oidc-issuer, \
-                              --require-sbom, --require-provenance or --expected-revision; a \
-                              verification that checks nothing does not pass, it does not run",
-                    },
-                ]);
-                    let receipt_requested = receipt || receipt_dir.is_some() || sign_receipt;
-                    let receipt_options = if receipt_requested {
-                        Some(attest::crypto::supply_chain::VerifyReceiptOptions {
-                            receipt_dir: receipt_dir.map(std::path::PathBuf::from),
-                            sign_receipt,
-                            receipt_key,
-                        })
-                    } else {
-                        None
-                    };
-                    let request = attest::crypto::supply_chain::SupplyChainRequest {
-                        image_ref: image,
-                        require_sbom,
-                        require_provenance,
-                        expected_revision,
-                        key_uri: key,
-                        certificate_identity,
-                        certificate_oidc_issuer,
-                    };
-                    let code = handle_image_supply_chain(request, format, receipt_options);
-                    std::process::exit(code);
-                }
-                ImageCommands::Config { show, test_cosign } => {
-                    handle_image_config(show, test_cosign).await
-                }
-            }
-        }
-
-        Commands::Causal { action } => match action {
-            CausalCommands::Publish(args) => std::process::exit(handle_causal_publish(args).await),
-            CausalCommands::FetchConsistency(args) => {
-                std::process::exit(handle_consistency_fetch(args).await)
-            }
-            CausalCommands::Path {
-                from_event,
-                to_event,
-                detailed,
-            } => handle_causal_path(from_event, to_event, detailed).await,
-            CausalCommands::Stats { detailed } => handle_causal_stats(detailed).await,
-            CausalCommands::Events { limit, step } => handle_causal_events(limit, step).await,
-            CausalCommands::Chain { event_ids, save } => handle_causal_chain(event_ids, save).await,
-            CausalCommands::Export {
-                receipt,
-                output,
-                allow_partial,
-            } => {
-                let code = handle_causal_export(receipt, output, allow_partial);
-                std::process::exit(code);
-            }
-        },
     }
+}
+
+fn capsule_init(workspace: &Path, name: &str, image: &str) -> i32 {
+    use attest::capsule::CapsuleError;
+
+    match attest::capsule::init(workspace, name, image) {
+        Ok(path) => {
+            println!("capsule '{name}' written to {}", path.display());
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            // Tag references are a usage error (exit 2).
+            match e.downcast_ref::<CapsuleError>() {
+                Some(CapsuleError::TagReference(_)) => 2,
+                _ => 1,
+            }
+        }
+    }
+}
+
+fn handle_image(action: ImageCommands) -> i32 {
+    match action {
+        ImageCommands::Sign(args) => handle_image_sign(args),
+        ImageCommands::Verify(args) => handle_image_verify(args),
+        ImageCommands::Config { show, test_cosign } => {
+            handle_image_config(show, test_cosign);
+            0
+        }
+    }
+}
+
+async fn handle_causal(action: CausalCommands) -> Result<i32> {
+    match action {
+        CausalCommands::Publish(args) => return Ok(handle_causal_publish(args).await),
+        CausalCommands::FetchConsistency(args) => return Ok(handle_consistency_fetch(args).await),
+        CausalCommands::Export {
+            receipt,
+            output,
+            allow_partial,
+        } => return Ok(handle_causal_export(receipt, output, allow_partial)),
+        CausalCommands::Path {
+            from_event,
+            to_event,
+            detailed,
+        } => handle_causal_path(from_event, to_event, detailed).await?,
+        CausalCommands::Stats { detailed } => handle_causal_stats(detailed).await?,
+        CausalCommands::Events { limit, step } => handle_causal_events(limit, step).await?,
+        CausalCommands::Chain { event_ids, save } => handle_causal_chain(event_ids, save).await?,
+    }
+    Ok(0)
 }
 
 /// Handle key management commands.
@@ -1618,115 +1414,76 @@ fn handle_keys(action: KeysCommands) -> i32 {
     let store = KeyStore::new(&workspace);
 
     match action {
-        KeysCommands::Generate { name } => match store.generate(&name) {
-            Ok(id) => {
-                println!("{}", id);
-                0
-            }
-            Err(err) => {
-                eprintln!("error: {:#}", err);
-                2
-            }
-        },
-
-        KeysCommands::TrustTsa { certificate, name } => {
-            match store.trust_tsa(&certificate, &name) {
-                Ok(subject) => {
-                    println!("pinned timestamp authority '{name}': {subject}");
-                    0
-                }
-                Err(err) => {
-                    eprintln!("error: {err:#}");
-                    2
-                }
-            }
-        }
-
-        KeysCommands::List { format } => {
-            if format != "text" && format != "json" {
-                eprintln!(
-                    "error: unsupported --format '{}' (expected text or json)",
-                    format
-                );
-                return 2;
-            }
-            match store.list() {
-                Ok(entries) => {
-                    for entry in &entries {
-                        if format == "json" {
-                            println!(
-                                "{}",
-                                serde_json::to_string(entry).expect("listing serializes")
-                            );
-                        } else {
-                            let private = if entry.private_key_present {
-                                "private+public"
-                            } else {
-                                "public only"
-                            };
-                            let revoked = entry
-                                .revoked_at
-                                .map(|at| format!(" (revoked at {})", at))
-                                .unwrap_or_default();
-                            println!(
-                                "{}  {:<20} {:<8} {}{}",
-                                entry.id, entry.name, entry.status, private, revoked
-                            );
-                        }
-                    }
-                    0
-                }
-                Err(err) => {
-                    eprintln!("error: {:#}", err);
-                    2
-                }
-            }
-        }
-
+        KeysCommands::Generate { name } => print_line(store.generate(&name)),
+        KeysCommands::TrustTsa { certificate, name } => print_line(
+            store
+                .trust_tsa(&certificate, &name)
+                .map(|subject| format!("pinned timestamp authority '{name}': {subject}")),
+        ),
+        KeysCommands::List { format } => list_keys(&store, &format),
         KeysCommands::Export { key_id, output } => match store.export(&key_id) {
-            Ok(pem) => match output {
-                Some(path) => {
-                    if let Err(err) = std::fs::write(&path, &pem) {
-                        eprintln!("error: cannot write {}: {}", path, err);
-                        return 2;
-                    }
-                    0
-                }
-                None => {
-                    print!("{}", pem);
-                    0
-                }
-            },
-            Err(err) => {
-                eprintln!("error: {:#}", err);
-                2
-            }
+            Ok(pem) => write_public_key(&pem, output),
+            Err(err) => operational_error(err),
         },
-
         KeysCommands::Import { pubkey, name } => {
-            match store.import(std::path::Path::new(&pubkey), &name) {
-                Ok(id) => {
-                    println!("{}", id);
-                    0
-                }
-                Err(err) => {
-                    eprintln!("error: {:#}", err);
-                    2
-                }
-            }
+            print_line(store.import(Path::new(&pubkey), &name))
         }
-
         KeysCommands::Revoke { key_id } => match store.revoke(&key_id) {
             Ok(true) => 0,
             Ok(false) => {
                 eprintln!("error: unknown key id: {}", key_id);
                 1
             }
-            Err(err) => {
-                eprintln!("error: {:#}", err);
-                2
-            }
+            Err(err) => operational_error(err),
         },
+    }
+}
+
+fn list_keys(store: &attest::keys::KeyStore, format: &str) -> i32 {
+    if !is_report_format(format) {
+        eprintln!("error: unsupported --format '{format}' (expected text or json)");
+        return 2;
+    }
+    let entries = match store.list() {
+        Ok(entries) => entries,
+        Err(err) => return operational_error(err),
+    };
+    for entry in &entries {
+        if format == "json" {
+            println!(
+                "{}",
+                serde_json::to_string(entry).expect("listing serializes")
+            );
+            continue;
+        }
+        let private = if entry.private_key_present {
+            "private+public"
+        } else {
+            "public only"
+        };
+        let revoked = entry
+            .revoked_at
+            .map(|at| format!(" (revoked at {})", at))
+            .unwrap_or_default();
+        println!(
+            "{}  {:<20} {:<8} {}{}",
+            entry.id, entry.name, entry.status, private, revoked
+        );
+    }
+    0
+}
+
+fn write_public_key(pem: &str, output: Option<String>) -> i32 {
+    let Some(path) = output else {
+        print!("{pem}");
+        return 0;
+    };
+    match std::fs::write(&path, pem) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("error: cannot write {}: {}", path, err);
+            2
+        }
     }
 }
 
@@ -1739,176 +1496,165 @@ fn handle_trust(action: TrustCommands) -> i32 {
             successor,
             workspace,
         } => {
-            let workspace = workspace
-                .map(std::path::PathBuf::from)
-                .map_or_else(std::env::current_dir, Ok)
-                .unwrap_or_else(|e| {
-                    eprintln!("error: cannot determine working directory: {e}");
-                    std::process::exit(2);
-                });
             let validity = UtcDuration::days(i64::from(valid_for));
-            match attest::trust::produce(&workspace, key.as_deref(), validity, successor.as_deref())
+            print_line(
+                attest::trust::produce(
+                    &workspace_or_current(workspace),
+                    key.as_deref(),
+                    validity,
+                    successor.as_deref(),
+                )
                 .and_then(|bundle| {
-                    attest::trust::write(&bundle, std::path::Path::new(&output))?;
-                    Ok(bundle)
-                }) {
-                Ok(bundle) => {
+                    attest::trust::write(&bundle, Path::new(&output))?;
                     eprintln!(
                         "bundle issued by {} with {} keys, valid until {}",
                         bundle.issuer.key_id,
                         bundle.keys.len(),
                         bundle.valid_until
                     );
-                    println!("{output}");
-                    0
-                }
-                Err(err) => {
-                    eprintln!("error: {err:#}");
-                    2
-                }
-            }
+                    Ok(output)
+                }),
+            )
         }
 
         TrustCommands::Import {
             bundle,
             issuer,
             workspace,
-        } => {
-            let workspace = workspace
-                .map(std::path::PathBuf::from)
-                .map_or_else(std::env::current_dir, Ok)
-                .unwrap_or_else(|e| {
-                    eprintln!("error: cannot determine working directory: {e}");
-                    std::process::exit(2);
-                });
-            match attest::trust::import(
-                &workspace,
-                std::path::Path::new(&bundle),
-                issuer.as_deref(),
-                UtcTime::now(),
-            ) {
-                Ok(report) => {
-                    if report.already_current {
-                        println!(
-                            "already current: bundle {} from {} was accepted before",
-                            report.sequence, report.issuer
-                        );
-                        return 0;
-                    }
-                    if let Some((predecessor, sequence)) = &report.handover_from {
-                        println!(
-                            "handover: {predecessor} named {} as its successor in bundle {sequence}; \
-                             accepting this first bundle from {} on that basis",
-                            report.issuer, report.issuer
-                        );
-                    }
-                    for (id, name, status) in &report.added {
-                        println!("added    {id}  {name:<20} {status}");
-                    }
-                    for (id, name, at) in &report.revoked {
-                        println!("revoked  {id}  {name:<20} at {at}");
-                    }
-                    for (id, name, at) in &report.revocation_moved_earlier {
-                        println!("revoked  {id}  {name:<20} earlier, at {at}");
-                    }
-                    for (id, name) in &report.kept_revoked {
-                        println!(
-                            "kept     {id}  {name:<20} revoked here; the bundle lists it as trusted, \
-                             a bundle does not un-revoke"
-                        );
-                    }
-                    println!(
-                        "accepted bundle {} from {}: {} added, {} revoked, {} unchanged; valid until {}",
-                        report.sequence,
-                        report.issuer,
-                        report.added.len(),
-                        report.revoked.len(),
-                        report.unchanged,
-                        report
-                            .valid_until
-                            .map(|t| t.to_string())
-                            .unwrap_or_default()
-                    );
-                    0
-                }
-                Err(err) => {
-                    eprintln!("error: {err:#}");
-                    1
-                }
-            }
-        }
-
-        TrustCommands::Show { bundle, format } => {
-            if format != "text" && format != "json" {
-                eprintln!("error: --format must be text or json");
-                return 2;
-            }
-            let path = std::path::Path::new(&bundle);
-            let parsed = match attest::trust::read(path) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    eprintln!("error: {err:#}");
-                    return 2;
-                }
-            };
-            let report = attest::trust::report(path, &parsed, UtcTime::now());
-            if format == "json" {
-                println!(
-                    "{}",
-                    serde_json::to_string(&report).expect("report serializes")
-                );
-            } else {
-                println!("{}: {}", report.bundle, report.verdict);
-                println!("  issuer       {}", report.issuer.key_id);
-                println!("  issued       {}", report.issued_at);
-                println!("  valid until  {}", report.valid_until);
-                println!("  sequence     {}", report.sequence);
-                if let Some(successor) = &report.successor {
-                    println!("  successor    {}", successor.key_id);
-                }
-                println!("  keys");
-                for key in &report.keys {
-                    let revoked = key
-                        .revoked_at
-                        .map(|at| format!(" at {at}"))
-                        .unwrap_or_default();
-                    println!("    {}  {:<20} {}{}", key.id, key.name, key.status, revoked);
-                }
-                println!("  checks");
-                for check in &report.checks {
-                    let status = if check.passed { "pass" } else { "fail" };
-                    println!("    {:<10} {:<5} {}", check.name, status, check.detail);
-                }
-            }
-            if report.verdict == "pass" {
+        } => match attest::trust::import(
+            &workspace_or_current(workspace),
+            Path::new(&bundle),
+            issuer.as_deref(),
+            UtcTime::now(),
+        ) {
+            Ok(report) => {
+                print_trust_import(&report);
                 0
-            } else {
+            }
+            Err(err) => {
+                eprintln!("error: {err:#}");
                 1
             }
-        }
+        },
+
+        TrustCommands::Show { bundle, format } => show_trust_bundle(Path::new(&bundle), &format),
     }
 }
 
-fn read_identity_policy(path: &std::path::Path) -> Result<attest::identity::IdentityPolicy> {
+fn print_trust_import(report: &attest::trust::ImportReport) {
+    if report.already_current {
+        println!(
+            "already current: bundle {} from {} was accepted before",
+            report.sequence, report.issuer
+        );
+        return;
+    }
+    if let Some((predecessor, sequence)) = &report.handover_from {
+        println!(
+            "handover: {predecessor} named {} as its successor in bundle {sequence}; \
+             accepting this first bundle from {} on that basis",
+            report.issuer, report.issuer
+        );
+    }
+    for (id, name, status) in &report.added {
+        println!("added    {id}  {name:<20} {status}");
+    }
+    for (id, name, at) in &report.revoked {
+        println!("revoked  {id}  {name:<20} at {at}");
+    }
+    for (id, name, at) in &report.revocation_moved_earlier {
+        println!("revoked  {id}  {name:<20} earlier, at {at}");
+    }
+    for (id, name) in &report.kept_revoked {
+        println!(
+            "kept     {id}  {name:<20} revoked here; the bundle lists it as trusted, \
+             a bundle does not un-revoke"
+        );
+    }
+    println!(
+        "accepted bundle {} from {}: {} added, {} revoked, {} unchanged; valid until {}",
+        report.sequence,
+        report.issuer,
+        report.added.len(),
+        report.revoked.len(),
+        report.unchanged,
+        report
+            .valid_until
+            .map(|t| t.to_string())
+            .unwrap_or_default()
+    );
+}
+
+fn show_trust_bundle(path: &Path, format: &str) -> i32 {
+    if !is_report_format(format) {
+        eprintln!("error: --format must be text or json");
+        return 2;
+    }
+    let report = match attest::trust::read(path) {
+        Ok(parsed) => attest::trust::report(path, &parsed, UtcTime::now()),
+        Err(err) => return operational_error(err),
+    };
+    if format == "json" {
+        println!(
+            "{}",
+            serde_json::to_string(&report).expect("report serializes")
+        );
+    } else {
+        print_trust_bundle(&report);
+    }
+    i32::from(report.verdict != "pass")
+}
+
+fn print_trust_bundle(report: &attest::trust::BundleReport) {
+    println!("{}: {}", report.bundle, report.verdict);
+    println!("  issuer       {}", report.issuer.key_id);
+    println!("  issued       {}", report.issued_at);
+    println!("  valid until  {}", report.valid_until);
+    println!("  sequence     {}", report.sequence);
+    if let Some(successor) = &report.successor {
+        println!("  successor    {}", successor.key_id);
+    }
+    println!("  keys");
+    for key in &report.keys {
+        let revoked = key
+            .revoked_at
+            .map(|at| format!(" at {at}"))
+            .unwrap_or_default();
+        println!("    {}  {:<20} {}{}", key.id, key.name, key.status, revoked);
+    }
+    println!("  checks");
+    for check in &report.checks {
+        let status = if check.passed { "pass" } else { "fail" };
+        println!("    {:<10} {:<5} {}", check.name, status, check.detail);
+    }
+}
+
+/// Read a workflow policy, resolving its trusted root beside the file.
+fn load_identity_policy(path: &Path) -> Result<attest::identity::IdentityPolicy> {
     let bytes = attest::verify::read_bounded(path, 1024 * 1024, "identity policy")?;
     let mut policy: attest::identity::IdentityPolicy = serde_json::from_slice(&bytes)?;
     if policy.trusted_root.is_relative() {
         policy.trusted_root = path
             .parent()
-            .unwrap_or(std::path::Path::new("."))
+            .unwrap_or(Path::new("."))
             .join(&policy.trusted_root);
     }
+    Ok(policy)
+}
+
+fn read_identity_policy(path: &Path) -> Result<attest::identity::IdentityPolicy> {
+    let policy = load_identity_policy(path)?;
     policy.validate()?;
     Ok(policy)
 }
 
-fn read_log_config(path: &std::path::Path) -> Result<attest::publication::note::LogConfig> {
+fn read_log_config(path: &Path) -> Result<attest::publication::note::LogConfig> {
     let bytes = attest::verify::read_bounded(path, 64 * 1024, "log configuration")?;
     let mut config: attest::publication::note::LogConfig = serde_json::from_slice(&bytes)
         .map_err(|_| anyhow::anyhow!("invalid log configuration JSON"))?;
     if let Some(ca) = config.tls_ca.as_mut() {
         if ca.is_relative() {
-            *ca = path.parent().unwrap_or(std::path::Path::new(".")).join(&ca);
+            *ca = path.parent().unwrap_or(Path::new(".")).join(&ca);
         }
     }
     config.validate()?;
@@ -1987,15 +1733,8 @@ async fn handle_causal_publish(args: CausalPublishArgs) -> i32 {
 async fn handle_consistency_fetch(args: ConsistencyFetchArgs) -> i32 {
     let result = async {
         let config = read_log_config(&args.log_config)?;
-        let read = |path: &std::path::Path| -> Result<String> {
-            let bytes = attest::verify::read_bounded(
-                path,
-                attest::publication::note::MAX_NOTE_BYTES as u64,
-                "checkpoint",
-            )?;
-            String::from_utf8(bytes)
-                .map_err(|_| anyhow::anyhow!("invalid checkpoint text encoding"))
-        };
+        let read =
+            |path: &Path| read_checkpoint(path, "checkpoint", "invalid checkpoint text encoding");
         let comparison = attest::publication::client::fetch_comparison(
             &read(&args.first_checkpoint)?,
             &read(&args.second_checkpoint)?,
@@ -2008,7 +1747,7 @@ async fn handle_consistency_fetch(args: ConsistencyFetchArgs) -> i32 {
             .output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(std::path::Path::new("."));
+            .unwrap_or(Path::new("."));
         let mut staged = tempfile::NamedTempFile::new_in(parent)?;
         std::io::Write::write_all(&mut staged, &bytes)?;
         staged.as_file().sync_all()?;
@@ -2030,113 +1769,92 @@ async fn handle_consistency_fetch(args: ConsistencyFetchArgs) -> i32 {
 
 fn handle_evidence(action: EvidenceCommands) -> i32 {
     match action {
-        EvidenceCommands::Pack {
-            receipt,
-            workspace,
-            output,
-            identity_bundle,
-            capsule_manifest,
-            publication,
-            log_consistency,
-        } => {
-            match attest::evidence::pack_with_publication(
-                &receipt,
-                &workspace,
-                &output,
-                identity_bundle.as_deref(),
-                &capsule_manifest,
-                publication.as_deref(),
-                log_consistency.as_deref(),
-            ) {
-                Ok(()) => {
-                    println!("{}", output.display());
-                    0
-                }
-                Err(error) => {
-                    report_operational_error(&output.display().to_string(), &error, "text")
-                }
+        EvidenceCommands::Pack(args) => evidence_pack(&args),
+        EvidenceCommands::Verify(args) => match evidence_verdict(&args) {
+            Ok(verdict) => {
+                print_verdict(&verdict, &args.format);
+                i32::from(!verdict.passed())
             }
-        }
-        EvidenceCommands::Verify {
-            archive,
-            trust_store,
-            identity_policy,
-            artifact_root,
-            require,
-            format,
-            log,
-        } => {
-            let result = (|| -> Result<_> {
-                let policy = identity_policy
-                    .map(|path| -> Result<attest::identity::IdentityPolicy> {
-                        let bytes =
-                            attest::verify::read_bounded(&path, 1024 * 1024, "identity policy")?;
-                        let mut policy: attest::identity::IdentityPolicy =
-                            serde_json::from_slice(&bytes)?;
-                        if policy.trusted_root.is_relative() {
-                            policy.trusted_root = path
-                                .parent()
-                                .unwrap_or(std::path::Path::new("."))
-                                .join(&policy.trusted_root);
-                        }
-                        Ok(policy)
-                    })
-                    .transpose()?;
-                let requirements = if require.is_empty() {
-                    attest::evidence::default_policy()
-                } else {
-                    attest::verify::Policy::parse(&require).map_err(anyhow::Error::msg)?
-                };
-                let trust = log.log_trust.as_deref().map(read_log_config).transpose()?;
-                let reference = log
-                    .log_checkpoint
-                    .as_deref()
-                    .map(|path| -> Result<String> {
-                        let bytes = attest::verify::read_bounded(
-                            path,
-                            attest::publication::note::MAX_NOTE_BYTES as u64,
-                            "reference checkpoint",
-                        )?;
-                        String::from_utf8(bytes)
-                            .map_err(|_| anyhow::anyhow!("invalid reference checkpoint encoding"))
-                    })
-                    .transpose()?;
-                let comparison = log
-                    .log_consistency
-                    .as_deref()
-                    .map(|path| {
-                        attest::verify::read_bounded(
-                            path,
-                            attest::publication::record::MAX_COMPARISON_BYTES,
-                            "checkpoint comparison",
-                        )
-                    })
-                    .transpose()?;
-                let material = attest::publication::record::VerificationMaterial {
-                    trust: trust.as_ref(),
-                    reference_checkpoint: reference.as_deref(),
-                    comparison: comparison.as_deref(),
-                };
-                attest::evidence::verify_with_policy_and_log(
-                    &archive,
-                    &trust_store,
-                    policy.as_ref(),
-                    artifact_root.as_deref(),
-                    &requirements,
-                    &material,
-                )
-            })();
-            match result {
-                Ok(verdict) => {
-                    print_verdict(&verdict, &format);
-                    i32::from(!verdict.passed())
-                }
-                Err(error) => {
-                    report_operational_error(&archive.display().to_string(), &error, &format)
-                }
+            Err(error) => {
+                report_operational_error(&args.archive.display().to_string(), &error, &args.format)
             }
-        }
+        },
     }
+}
+
+fn evidence_pack(args: &EvidencePackArgs) -> i32 {
+    let output = args.output.display().to_string();
+    match attest::evidence::pack_with_publication(
+        &args.receipt,
+        &args.workspace,
+        &args.output,
+        args.identity_bundle.as_deref(),
+        &args.capsule_manifest,
+        args.publication.as_deref(),
+        args.log_consistency.as_deref(),
+    ) {
+        Ok(()) => {
+            println!("{output}");
+            0
+        }
+        Err(error) => report_operational_error(&output, &error, "text"),
+    }
+}
+
+fn read_checkpoint(path: &Path, what: &'static str, invalid: &'static str) -> Result<String> {
+    let limit = attest::publication::note::MAX_NOTE_BYTES as u64;
+    let bytes = attest::verify::read_bounded(path, limit, what)?;
+    String::from_utf8(bytes).map_err(|_| anyhow::anyhow!(invalid))
+}
+
+fn evidence_verdict(args: &EvidenceVerifyArgs) -> Result<attest::verify::ReceiptVerdict> {
+    let policy = args
+        .identity_policy
+        .as_deref()
+        .map(load_identity_policy)
+        .transpose()?;
+    let requirements = if args.require.is_empty() {
+        attest::evidence::default_policy()
+    } else {
+        attest::verify::Policy::parse(&args.require).map_err(anyhow::Error::msg)?
+    };
+    let log = &args.log;
+    let trust = log.log_trust.as_deref().map(read_log_config).transpose()?;
+    let reference = log
+        .log_checkpoint
+        .as_deref()
+        .map(|path| {
+            read_checkpoint(
+                path,
+                "reference checkpoint",
+                "invalid reference checkpoint encoding",
+            )
+        })
+        .transpose()?;
+    let comparison = log
+        .log_consistency
+        .as_deref()
+        .map(|path| {
+            attest::verify::read_bounded(
+                path,
+                attest::publication::record::MAX_COMPARISON_BYTES,
+                "checkpoint comparison",
+            )
+        })
+        .transpose()?;
+    let material = attest::publication::record::VerificationMaterial {
+        trust: trust.as_ref(),
+        reference_checkpoint: reference.as_deref(),
+        comparison: comparison.as_deref(),
+    };
+    attest::evidence::verify_with_policy_and_log(
+        &args.archive,
+        &args.trust_store,
+        policy.as_ref(),
+        args.artifact_root.as_deref(),
+        &requirements,
+        &material,
+    )
 }
 
 /// An option whose effect depends on another option. Every such pairing is
@@ -2172,151 +1890,134 @@ fn refuse_unmet(rules: &[Prerequisite]) {
 ///
 /// Exit codes: 0 = every receipt passes, 1 = at least one verification
 /// failure, 2 = operational error (unreadable file, invalid flags).
-#[allow(clippy::too_many_arguments)]
-fn handle_verify(
-    receipts: Vec<String>,
-    archive: Option<String>,
-    check_signatures: bool,
-    recompute: bool,
-    trust_receipt_timestamp: bool,
-    workspace: Option<String>,
-    trust_store: Option<String>,
-    _offline: bool, // all checks are local today; reserved for future remote lookups
-    require: Vec<String>,
-    limits: attest::archive::ArchiveLimits,
-    format: String,
-) -> i32 {
-    use attest::verify::{verify_receipt_file, Policy, VerifyOptions};
-
-    let policy = match Policy::parse(&require) {
+fn handle_verify(args: VerifyArgs) -> i32 {
+    let policy = match verify_usage(&args) {
         Ok(policy) => policy,
-        Err(err) => {
-            eprintln!("error: --require: {err}");
-            return 2;
-        }
+        Err(message) => return operational_error(message),
     };
-    if policy.required.iter().any(|r| {
-        matches!(
-            r,
-            attest::verify::Requirement::LogInclusion | attest::verify::Requirement::LogConsistency
-        )
-    }) {
-        eprintln!("error: log requirements use 'attest evidence verify' with retained publication material");
-        return 2;
-    }
-    if format != "text" && format != "json" {
-        eprintln!(
-            "error: unsupported --format '{}' (expected text or json)",
-            format
-        );
-        return 2;
-    }
-    match (&archive, receipts.is_empty()) {
-        (None, true) => {
-            eprintln!("error: provide receipt file(s) or --archive FILE");
-            return 2;
-        }
-        (Some(_), false) => {
-            eprintln!("error: --archive cannot be combined with receipt arguments");
-            return 2;
-        }
-        _ => {}
-    }
-    if archive.is_some() && recompute {
-        // An archive is verified offline, detached from any workspace: there
-        // is nothing to recompute against.
-        eprintln!("error: --recompute is invalid with --archive");
-        return 2;
-    }
-
-    let workspace = workspace
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().expect("cannot determine current directory"));
-
-    let opts = VerifyOptions {
-        check_signatures,
-        recompute,
-        workspace,
-        trust_store: trust_store.map(std::path::PathBuf::from),
-        trust_receipt_timestamp,
+    let limits = archive_limits(&args);
+    let opts = attest::verify::VerifyOptions {
+        check_signatures: args.check_signatures,
+        recompute: args.recompute,
+        workspace: workspace_or_current(args.workspace),
+        trust_store: args.trust_store.map(PathBuf::from),
+        trust_receipt_timestamp: args.trust_receipt_timestamp,
         now: None,
         policy,
     };
-
-    if let Some(archive_path) = archive {
-        let path = std::path::Path::new(&archive_path);
-        let verdict = match attest::archive::verify_archive_bounded(path, &opts, &limits) {
-            Ok(verdict) => verdict,
-            Err(err) => return report_operational_error(&archive_path, &err, &format),
-        };
-
-        for receipt_verdict in &verdict.receipts {
-            print_verdict(receipt_verdict, &format);
-        }
-        let overall = if verdict.passed() { "pass" } else { "fail" };
-        if format == "json" {
-            println!(
-                "{}",
-                serde_json::json!({
-                    "archive": archive_path,
-                    "verdict": overall,
-                    "partial": verdict.partial,
-                })
-            );
-        } else {
-            let suffix = if verdict.partial { " (partial)" } else { "" };
-            println!("archive {}: {}{}", archive_path, overall, suffix);
-        }
-        return if verdict.passed() { 0 } else { 1 };
+    match args.archive {
+        Some(archive) => verify_one_archive(&archive, &opts, &limits, &args.format),
+        None => verify_receipts(&args.receipts, &opts, &args.format),
     }
+}
 
-    let mut all_pass = true;
-    for receipt_path in &receipts {
-        let verdict = match verify_receipt_file(std::path::Path::new(receipt_path), &opts) {
-            Ok(verdict) => verdict,
-            Err(err) => return report_operational_error(receipt_path, &err, &format),
-        };
+/// Refuse a command line that cannot mean anything, and return the policy
+/// it asks for.
+fn verify_usage(args: &VerifyArgs) -> std::result::Result<attest::verify::Policy, String> {
+    use attest::verify::{Policy, Requirement};
 
-        print_verdict(&verdict, &format);
-
-        if !verdict.passed() {
-            all_pass = false;
-        }
+    let policy = Policy::parse(&args.require).map_err(|err| format!("--require: {err}"))?;
+    if policy
+        .required
+        .iter()
+        .any(|r| matches!(r, Requirement::LogInclusion | Requirement::LogConsistency))
+    {
+        return Err(
+            "log requirements use 'attest evidence verify' with retained publication material"
+                .into(),
+        );
     }
+    if !is_report_format(&args.format) {
+        return Err(format!(
+            "unsupported --format '{}' (expected text or json)",
+            args.format
+        ));
+    }
+    match (&args.archive, args.receipts.is_empty()) {
+        (None, true) => return Err("provide receipt file(s) or --archive FILE".into()),
+        (Some(_), false) => {
+            return Err("--archive cannot be combined with receipt arguments".into())
+        }
+        _ => {}
+    }
+    if args.archive.is_some() && args.recompute {
+        // An archive is verified offline, detached from any workspace: there
+        // is nothing to recompute against.
+        return Err("--recompute is invalid with --archive".into());
+    }
+    Ok(policy)
+}
 
-    if all_pass {
-        0
+fn archive_limits(args: &VerifyArgs) -> attest::archive::ArchiveLimits {
+    let defaults = attest::archive::ArchiveLimits::default();
+    attest::archive::ArchiveLimits {
+        compressed: args.max_archive_bytes.unwrap_or(defaults.compressed),
+        decompressed: args.max_unpacked_bytes.unwrap_or(defaults.decompressed),
+        entries: args.max_entries.unwrap_or(defaults.entries),
+        entry: args.max_entry_bytes.unwrap_or(defaults.entry),
+    }
+}
+
+fn verify_one_archive(
+    archive: &str,
+    opts: &attest::verify::VerifyOptions,
+    limits: &attest::archive::ArchiveLimits,
+    format: &str,
+) -> i32 {
+    let verdict = match attest::archive::verify_archive_bounded(Path::new(archive), opts, limits) {
+        Ok(verdict) => verdict,
+        Err(err) => return report_operational_error(archive, &err, format),
+    };
+
+    for receipt_verdict in &verdict.receipts {
+        print_verdict(receipt_verdict, format);
+    }
+    let overall = if verdict.passed() { "pass" } else { "fail" };
+    if format == "json" {
+        println!(
+            "{}",
+            serde_json::json!({
+                "archive": archive,
+                "verdict": overall,
+                "partial": verdict.partial,
+            })
+        );
     } else {
-        1
+        let suffix = if verdict.partial { " (partial)" } else { "" };
+        println!("archive {}: {}{}", archive, overall, suffix);
     }
+    i32::from(!verdict.passed())
+}
+
+fn verify_receipts(receipts: &[String], opts: &attest::verify::VerifyOptions, format: &str) -> i32 {
+    let mut all_pass = true;
+    for receipt in receipts {
+        let verdict = match attest::verify::verify_receipt_file(Path::new(receipt), opts) {
+            Ok(verdict) => verdict,
+            Err(err) => return report_operational_error(receipt, &err, format),
+        };
+        print_verdict(&verdict, format);
+        all_pass &= verdict.passed();
+    }
+    i32::from(!all_pass)
 }
 
 /// Handle `attest export`.
 ///
 /// Exit codes: 0 = envelope written, 1 = precondition failed (unsigned or
 /// invalid receipt, no envelope signing key), 2 = operational error.
-fn handle_export(
-    receipt: String,
-    format: String,
-    output: String,
-    allow_unsigned: bool,
-    key: Option<String>,
-    workspace: Option<String>,
-    identity: ExportIdentityArgs,
-) -> i32 {
+fn handle_export(args: ExportArgs) -> i32 {
     use attest::interop::{export_receipt_file, ExportOptions, ExportOutcome};
 
-    if format != "in-toto" {
+    if args.format != "in-toto" {
         eprintln!(
             "error: unsupported --format '{}' (expected in-toto)",
-            format
+            args.format
         );
         return 2;
     }
-    let workspace = workspace
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().expect("cannot determine current directory"));
-
+    let workspace = workspace_or_current(args.workspace);
+    let identity = args.identity;
     let identity_policy = match identity
         .identity_policy
         .as_deref()
@@ -2324,54 +2025,49 @@ fn handle_export(
         .transpose()
     {
         Ok(policy) => policy,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            return 2;
-        }
+        Err(error) => return operational_error(error),
     };
     let options = ExportOptions {
-        allow_unsigned,
-        key,
+        allow_unsigned: args.allow_unsigned,
+        key: args.key,
         workspace,
         identity_bundle: identity.identity_bundle,
         identity_policy,
         trust_store: identity.trust_store,
     };
-    match export_receipt_file(std::path::Path::new(&receipt), &options) {
+    match export_receipt_file(Path::new(&args.receipt), &options) {
         Ok(ExportOutcome::Written { json, warnings }) => {
             for warning in &warnings {
                 eprintln!("warning: {}", warning);
             }
-            if output == "-" {
-                print!("{}", json);
-                0
-            } else {
-                match std::fs::write(&output, &json) {
-                    Ok(()) => {
-                        println!("{}", output);
-                        0
-                    }
-                    Err(err) => {
-                        eprintln!("error: cannot write {}: {}", output, err);
-                        2
-                    }
-                }
-            }
+            write_envelope(&json, &args.output)
         }
         Ok(ExportOutcome::UnsignedReceipt) => {
             eprintln!("error: receipt is unsigned (use --allow-unsigned to export anyway)");
             1
         }
-        Ok(ExportOutcome::InvalidReceiptSignature(detail)) => {
+        Ok(
+            ExportOutcome::InvalidReceiptSignature(detail) | ExportOutcome::NoSigningKey(detail),
+        ) => {
             eprintln!("error: {}", detail);
             1
         }
-        Ok(ExportOutcome::NoSigningKey(detail)) => {
-            eprintln!("error: {}", detail);
-            1
+        Err(err) => operational_error(err),
+    }
+}
+
+fn write_envelope(json: &str, output: &str) -> i32 {
+    if output == "-" {
+        print!("{}", json);
+        return 0;
+    }
+    match std::fs::write(output, json) {
+        Ok(()) => {
+            println!("{}", output);
+            0
         }
         Err(err) => {
-            eprintln!("error: {:#}", err);
+            eprintln!("error: cannot write {}: {}", output, err);
             2
         }
     }
@@ -2379,77 +2075,40 @@ fn handle_export(
 
 /// Handle `attest import`. Prints the same report as
 /// `attest verify`; exit codes 0 = pass, 1 = fail, 2 = operational error.
-fn handle_import(
-    statement: String,
-    format: String,
-    workspace: Option<String>,
-    trust_store: Option<String>,
-    trust_statement_time: bool,
-    require: Vec<String>,
-    evidence: ImportEvidenceArgs,
-) -> i32 {
-    use attest::interop::{import_statement_file, ImportOptions};
-    let report = evidence.report;
-
-    let policy = match attest::verify::Policy::parse(&require) {
-        Ok(policy) => policy,
-        Err(err) => {
-            eprintln!("error: --require: {err}");
-            return 2;
+fn handle_import(args: ImportArgs) -> i32 {
+    let report = args.evidence.report.clone();
+    match import_verdict(args) {
+        Ok(verdict) => {
+            print_verdict(&verdict, &report);
+            i32::from(!verdict.passed())
         }
-    };
-
-    if format != "in-toto" {
-        eprintln!(
-            "error: unsupported --format '{}' (expected in-toto)",
-            format
-        );
-        return 2;
+        Err(error) => operational_error(error),
     }
-    if report != "text" && report != "json" {
-        eprintln!(
-            "error: unsupported --report '{}' (expected text or json)",
-            report
-        );
-        return 2;
-    }
-    let workspace = workspace
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().expect("cannot determine current directory"));
+}
 
-    let identity_policy = match evidence
+fn import_verdict(args: ImportArgs) -> Result<attest::verify::ReceiptVerdict> {
+    use attest::interop::{import_statement_file, ImportOptions};
+
+    let policy = attest::verify::Policy::parse(&args.require)
+        .map_err(|err| anyhow::anyhow!("--require: {err}"))?;
+    if args.format != "in-toto" {
+        anyhow::bail!("unsupported --format '{}' (expected in-toto)", args.format);
+    }
+    let evidence = args.evidence;
+    let identity_policy = evidence
         .identity_policy
         .as_deref()
         .map(read_identity_policy)
-        .transpose()
-    {
-        Ok(policy) => policy,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            return 2;
-        }
-    };
+        .transpose()?;
     let options = ImportOptions {
-        workspace,
-        trust_store: trust_store.map(std::path::PathBuf::from),
-        trust_statement_time,
+        workspace: workspace_or_current(args.workspace),
+        trust_store: args.trust_store.map(PathBuf::from),
+        trust_statement_time: args.trust_statement_time,
         policy,
         identity_policy,
         artifact_root: evidence.artifact_root,
     };
-    let verdict = match import_statement_file(std::path::Path::new(&statement), &options) {
-        Ok(verdict) => verdict,
-        Err(err) => {
-            eprintln!("error: {:#}", err);
-            return 2;
-        }
-    };
-    print_verdict(&verdict, &report);
-    if verdict.passed() {
-        0
-    } else {
-        1
-    }
+    import_statement_file(Path::new(&args.statement), &options)
 }
 
 /// An error that stopped verification before any verdict: exit 2, and in
@@ -2480,77 +2139,86 @@ fn report_operational_error(subject: &str, err: &anyhow::Error, format: &str) ->
 /// Print one receipt verdict in the requested format (text or NDJSON) and
 /// its warnings to stderr.
 fn print_verdict(verdict: &attest::verify::ReceiptVerdict, format: &str) {
-    use attest::verify::CheckStatus;
-
     if format == "json" {
         println!(
             "{}",
             serde_json::to_string(verdict).expect("verdict serializes")
         );
     } else {
-        println!("{}: {}", verdict.receipt, verdict.verdict);
-        for check in &verdict.checks {
-            let status = match check.status {
-                CheckStatus::Pass => "pass",
-                CheckStatus::Fail => "FAIL",
-                CheckStatus::Skipped => "skipped",
-            };
-            println!("  {:<12} {:<8} {}", check.name, status, check.detail);
-        }
-        if let Some(key) = &verdict.signed_by {
-            println!("  signed by: {}", key);
-        }
-        if let Some(execution) = &verdict.execution {
-            println!(
-                "  execution: {}{}",
-                execution.outcome,
-                if execution.failed_steps > 0 {
-                    format!(" ({} failed step(s))", execution.failed_steps)
-                } else {
-                    String::new()
-                }
-            );
-        }
-        if let Some(policy) = &verdict.policy {
-            if !policy.required.is_empty() {
-                let names: Vec<&str> = policy.required.iter().map(|r| r.name()).collect();
-                println!("  required: {}", names.join(", "));
-            }
-            for unmet in &policy.unmet {
-                println!(
-                    "  REFUSED: requirement '{}' not met: {}",
-                    unmet.requirement.name(),
-                    unmet.reason
-                );
-            }
-        }
-        if let Some(material) = &verdict.trust_material {
-            match (material.state.as_str(), &material.issuer) {
-                ("none", _) | (_, None) => println!(
-                    "  trust material: no bundle on record; revocations are as current as this \
-                     store's last manual change"
-                ),
-                (state, Some(issuer)) => println!(
-                    "  trust material: bundle {} from {} {} {} ({})",
-                    material.sequence.unwrap_or_default(),
-                    issuer,
-                    if state == "expired" {
-                        "expired at"
-                    } else {
-                        "valid until"
-                    },
-                    material
-                        .valid_until
-                        .map(|t| t.to_string())
-                        .unwrap_or_default(),
-                    material.judged_by
-                ),
-            }
-        }
+        print_text_verdict(verdict);
     }
 
     for warning in &verdict.warnings {
         eprintln!("warning: {}", warning);
+    }
+}
+
+fn print_text_verdict(verdict: &attest::verify::ReceiptVerdict) {
+    use attest::verify::CheckStatus;
+
+    println!("{}: {}", verdict.receipt, verdict.verdict);
+    for check in &verdict.checks {
+        let status = match check.status {
+            CheckStatus::Pass => "pass",
+            CheckStatus::Fail => "FAIL",
+            CheckStatus::Skipped => "skipped",
+        };
+        println!("  {:<12} {:<8} {}", check.name, status, check.detail);
+    }
+    if let Some(key) = &verdict.signed_by {
+        println!("  signed by: {}", key);
+    }
+    if let Some(execution) = &verdict.execution {
+        let failed = if execution.failed_steps > 0 {
+            format!(" ({} failed step(s))", execution.failed_steps)
+        } else {
+            String::new()
+        };
+        println!("  execution: {}{}", execution.outcome, failed);
+    }
+    if let Some(policy) = &verdict.policy {
+        print_policy(policy);
+    }
+    if let Some(material) = &verdict.trust_material {
+        print_trust_material(material);
+    }
+}
+
+fn print_policy(policy: &attest::verify::PolicyOutcome) {
+    if !policy.required.is_empty() {
+        let names: Vec<&str> = policy.required.iter().map(|r| r.name()).collect();
+        println!("  required: {}", names.join(", "));
+    }
+    for unmet in &policy.unmet {
+        println!(
+            "  REFUSED: requirement '{}' not met: {}",
+            unmet.requirement.name(),
+            unmet.reason
+        );
+    }
+}
+
+fn print_trust_material(material: &attest::verify::TrustMaterial) {
+    match (material.state.as_str(), &material.issuer) {
+        ("none", _) | (_, None) => println!(
+            "  trust material: no bundle on record; revocations are as current as this \
+             store's last manual change"
+        ),
+        (state, Some(issuer)) => println!(
+            "  trust material: bundle {} from {} {} {} ({})",
+            material.sequence.unwrap_or_default(),
+            issuer,
+            if state == "expired" {
+                "expired at"
+            } else {
+                "valid until"
+            },
+            material
+                .valid_until
+                .map(|t| t.to_string())
+                .unwrap_or_default(),
+            material.judged_by
+        ),
     }
 }
 
@@ -2561,11 +2229,7 @@ fn print_verdict(verdict: &attest::verify::ReceiptVerdict, format: &str) {
 fn handle_causal_export(receipt: String, output: String, allow_partial: bool) -> i32 {
     use attest::archive::{export_archive, ExportOutcome};
 
-    match export_archive(
-        std::path::Path::new(&receipt),
-        std::path::Path::new(&output),
-        allow_partial,
-    ) {
+    match export_archive(Path::new(&receipt), Path::new(&output), allow_partial) {
         Ok(ExportOutcome::Written { partial }) => {
             if partial {
                 eprintln!("warning: partial archive (unresolved causal references)");
@@ -2591,20 +2255,16 @@ fn handle_causal_export(receipt: String, output: String, allow_partial: bool) ->
 ///
 /// Exit codes: 0 signed, 1 precondition failed (dirty tree),
 /// 2 operational error.
-#[allow(clippy::too_many_arguments)]
-fn handle_image_sign(
-    image_ref: String,
-    key: String,
-    annotations: Vec<String>,
-    allow_file_key: bool,
-    no_require_clean_tree: bool,
-    clean_paths: Vec<String>,
-    receipt_dir: Option<String>,
-    sign: bool,
-    receipt_key: Option<String>,
-) -> i32 {
+fn handle_image_sign(args: ImageSignArgs) -> i32 {
     use attest::crypto::image_signing::{sign_image, ImageSignRequest};
 
+    refuse_unmet(&[Prerequisite {
+        option: "--receipt-key",
+        given: args.receipt_key.is_some(),
+        requires: "--sign",
+        met: args.sign,
+        why: "a key was named but the signing receipt would not be signed",
+    }]);
     let workspace = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(err) => {
@@ -2612,30 +2272,20 @@ fn handle_image_sign(
             return 2;
         }
     };
-
-    let mut parsed_annotations = Vec::new();
-    for annotation in &annotations {
-        match annotation.split_once('=') {
-            Some((k, v)) if !k.is_empty() => {
-                parsed_annotations.push((k.to_string(), v.to_string()))
-            }
-            _ => {
-                eprintln!("error: invalid --annotation '{}': expected K=V", annotation);
-                return 2;
-            }
-        }
-    }
-
+    let annotations = match parse_annotations(&args.annotations) {
+        Ok(annotations) => annotations,
+        Err(message) => return operational_error(message),
+    };
     let request = ImageSignRequest {
-        image_ref,
-        key_uri: key,
-        annotations: parsed_annotations,
-        allow_file_key,
-        require_clean_tree: !no_require_clean_tree,
-        clean_paths,
-        receipt_dir: receipt_dir.map(std::path::PathBuf::from),
-        sign_receipt: sign,
-        receipt_key,
+        image_ref: args.image_ref,
+        key_uri: args.key,
+        annotations,
+        allow_file_key: args.allow_file_key,
+        require_clean_tree: !args.no_require_clean_tree,
+        clean_paths: args.clean_paths,
+        receipt_dir: args.receipt_dir.map(PathBuf::from),
+        sign_receipt: args.sign,
+        receipt_key: args.receipt_key,
     };
 
     match sign_image(&workspace, &request) {
@@ -2654,95 +2304,165 @@ fn handle_image_sign(
     }
 }
 
-/// Handle image verification command
+fn parse_annotations(annotations: &[String]) -> std::result::Result<Vec<(String, String)>, String> {
+    annotations
+        .iter()
+        .map(|annotation| match annotation.split_once('=') {
+            Some((k, v)) if !k.is_empty() => Ok((k.to_string(), v.to_string())),
+            _ => Err(format!("invalid --annotation '{annotation}': expected K=V")),
+        })
+        .collect()
+}
+
+fn image_verify_prerequisites(args: &ImageVerifyArgs) -> [Prerequisite; 5] {
+    let has_identity = args.certificate_identity.is_some();
+    let has_issuer = args.certificate_oidc_issuer.is_some();
+    let signature_requested = args.key.is_some() || (has_identity && has_issuer);
+    let anything_requested = args.require_sbom
+        || args.require_provenance
+        || args.expected_revision.is_some()
+        || signature_requested;
+    [
+        Prerequisite {
+            option: "--receipt-key",
+            given: args.receipt_key.is_some(),
+            requires: "--sign-receipt",
+            met: args.sign_receipt,
+            why: "a key was named but the verification receipt would not be signed",
+        },
+        Prerequisite {
+            option: "--certificate-identity",
+            given: has_identity,
+            requires: "--certificate-oidc-issuer",
+            met: has_issuer,
+            why: "an identity is only meaningful from a named issuer",
+        },
+        Prerequisite {
+            option: "--certificate-oidc-issuer",
+            given: has_issuer,
+            requires: "--certificate-identity",
+            met: has_identity,
+            why: "an issuer alone would accept any identity it issued",
+        },
+        Prerequisite {
+            option: "--key",
+            given: args.key.is_some(),
+            requires: "no --certificate-identity",
+            met: !has_identity,
+            why: "a signature is verified against a key or against an identity, not both",
+        },
+        Prerequisite {
+            option: "image verify",
+            given: true,
+            requires: "at least one property to establish",
+            met: anything_requested,
+            why: "pass --key or --certificate-identity with --certificate-oidc-issuer, \
+                  --require-sbom, --require-provenance or --expected-revision; a \
+                  verification that checks nothing does not pass, it does not run",
+        },
+    ]
+}
+
 /// Handle `attest image verify` with supply-chain checks:
 /// SBOM (IMG-7), SLSA provenance (IMG-8), revision binding (IMG-8/9),
 /// signature with the Azure KMS export workaround (IMG-9/10). Exit
 /// codes per IMG-12: 0 pass, 1 enforced check failed, 2 operational.
-fn handle_image_supply_chain(
-    request: attest::crypto::supply_chain::SupplyChainRequest,
-    format: String,
-    receipt_options: Option<attest::crypto::supply_chain::VerifyReceiptOptions>,
-) -> i32 {
-    use attest::crypto::supply_chain::{write_verification_receipt, SupplyChainVerifier};
+fn handle_image_verify(args: ImageVerifyArgs) -> i32 {
+    use attest::crypto::supply_chain::{
+        SupplyChainRequest, SupplyChainVerifier, VerifyReceiptOptions,
+    };
 
-    if format != "text" && format != "json" {
+    refuse_unmet(&image_verify_prerequisites(&args));
+    let receipt_requested = args.receipt || args.receipt_dir.is_some() || args.sign_receipt;
+    let receipt_options = receipt_requested.then(|| VerifyReceiptOptions {
+        receipt_dir: args.receipt_dir.map(PathBuf::from),
+        sign_receipt: args.sign_receipt,
+        receipt_key: args.receipt_key,
+    });
+    let request = SupplyChainRequest {
+        image_ref: args.image,
+        require_sbom: args.require_sbom,
+        require_provenance: args.require_provenance,
+        expected_revision: args.expected_revision,
+        key_uri: args.key,
+        certificate_identity: args.certificate_identity,
+        certificate_oidc_issuer: args.certificate_oidc_issuer,
+    };
+    if !is_report_format(&args.format) {
         eprintln!(
             "error: invalid --format '{}': expected text or json",
-            format
+            args.format
         );
         return 2;
     }
 
-    let verifier = match SupplyChainVerifier::locate(request.signature_requested()) {
-        Ok(verifier) => verifier,
+    let verified = SupplyChainVerifier::locate(request.signature_requested())
+        .and_then(|verifier| verifier.verify(&request));
+    let report = match verified {
+        Ok(report) => report,
         Err(failure) => {
             eprintln!("error: {}", failure.message());
             return failure.exit_code();
         }
     };
-
-    match verifier.verify(&request) {
-        Ok(report) => {
-            if format == "json" {
-                match serde_json::to_string_pretty(&report) {
-                    Ok(json) => println!("{}", json),
-                    Err(err) => {
-                        eprintln!("error: cannot serialize report: {}", err);
-                        return 2;
-                    }
-                }
-            } else {
-                println!("image: {}", report.image);
-                for check in &report.checks {
-                    let status = match check.status {
-                        attest::crypto::supply_chain::CheckStatus::Pass => "pass",
-                        attest::crypto::supply_chain::CheckStatus::Fail => "fail",
-                        attest::crypto::supply_chain::CheckStatus::Skipped => "skipped",
-                    };
-                    println!("  {:<10} {:<7} {}", check.name, status, check.detail);
-                }
-                let names: Vec<&str> = report.policy.required.iter().map(|r| r.name()).collect();
-                println!("required: {}", names.join(", "));
-                for unmet in &report.policy.unmet {
-                    println!(
-                        "REFUSED: requirement '{}' not met: {}",
-                        unmet.requirement.name(),
-                        unmet.reason
-                    );
-                }
-                println!("verdict: {}", report.verdict);
-            }
-            if let Some(options) = &receipt_options {
-                let workspace = match std::env::current_dir() {
-                    Ok(dir) => dir,
-                    Err(err) => {
-                        eprintln!("error: cannot determine current directory: {}", err);
-                        return 2;
-                    }
-                };
-                match write_verification_receipt(&workspace, &request, &report, options) {
-                    Ok(path) => println!("{}", path.display()),
-                    Err(err) => {
-                        eprintln!("error: cannot write verification receipt: {:#}", err);
-                        return 2;
-                    }
-                }
-            }
-            if report.passed() {
-                0
-            } else {
-                1
-            }
-        }
-        Err(failure) => {
-            eprintln!("error: {}", failure.message());
-            failure.exit_code()
+    if let Err(message) = print_supply_chain_report(&report, &args.format) {
+        return operational_error(message);
+    }
+    if let Some(options) = &receipt_options {
+        match write_image_receipt(&request, &report, options) {
+            Ok(path) => println!("{}", path.display()),
+            Err(message) => return operational_error(message),
         }
     }
+    i32::from(!report.passed())
 }
 
-async fn handle_image_config(show: bool, test_cosign: bool) -> Result<()> {
+fn write_image_receipt(
+    request: &attest::crypto::supply_chain::SupplyChainRequest,
+    report: &attest::crypto::supply_chain::SupplyChainReport,
+    options: &attest::crypto::supply_chain::VerifyReceiptOptions,
+) -> std::result::Result<PathBuf, String> {
+    let workspace = std::env::current_dir()
+        .map_err(|err| format!("cannot determine current directory: {err}"))?;
+    attest::crypto::supply_chain::write_verification_receipt(&workspace, request, report, options)
+        .map_err(|err| format!("cannot write verification receipt: {err:#}"))
+}
+
+fn print_supply_chain_report(
+    report: &attest::crypto::supply_chain::SupplyChainReport,
+    format: &str,
+) -> std::result::Result<(), String> {
+    use attest::crypto::supply_chain::CheckStatus;
+
+    if format == "json" {
+        let json = serde_json::to_string_pretty(report)
+            .map_err(|err| format!("cannot serialize report: {err}"))?;
+        println!("{json}");
+        return Ok(());
+    }
+    println!("image: {}", report.image);
+    for check in &report.checks {
+        let status = match check.status {
+            CheckStatus::Pass => "pass",
+            CheckStatus::Fail => "fail",
+            CheckStatus::Skipped => "skipped",
+        };
+        println!("  {:<10} {:<7} {}", check.name, status, check.detail);
+    }
+    let names: Vec<&str> = report.policy.required.iter().map(|r| r.name()).collect();
+    println!("required: {}", names.join(", "));
+    for unmet in &report.policy.unmet {
+        println!(
+            "REFUSED: requirement '{}' not met: {}",
+            unmet.requirement.name(),
+            unmet.reason
+        );
+    }
+    println!("verdict: {}", report.verdict);
+    Ok(())
+}
+
+fn handle_image_config(show: bool, test_cosign: bool) {
     use attest::crypto::image_verification::{ImageVerificationConfig, ImageVerifier};
 
     if show {
@@ -2774,8 +2494,6 @@ async fn handle_image_config(show: bool, test_cosign: bool) -> Result<()> {
             }
         }
     }
-
-    Ok(())
 }
 
 /// Handle causal path query command
