@@ -683,3 +683,77 @@ done
         .assert()
         .code(1);
 }
+
+/// A signer revoked by an accepted bundle stays revoked for a DSSE import
+/// after `trust.toml` was rolled back, as it does for a receipt.
+#[test]
+fn import_honours_revocations_held_in_accepted_bundles() {
+    use ed25519_dalek::Signer;
+
+    let (dir, id) = fixture_workspace();
+    let hash = "a".repeat(64);
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [{"name": "app", "digest": {"blake3": hash}}],
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "predicate": {
+            "buildDefinition": {
+                "buildType": "https://alien6.com/attest/pipeline/v1",
+                "externalParameters": {"pipelineHash": hash},
+                "resolvedDependencies": []
+            },
+            "runDetails": {
+                "builder": {"id": "https://alien6.com/attest@v0.1"},
+                "metadata": {
+                    "invocationId": hash,
+                    "startedOn": "2026-01-01T00:00:00Z",
+                    "finishedOn": "2026-01-01T00:00:00Z"
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let payload_type = "application/vnd.in-toto+json";
+    let signature = fixture_signing_key().sign(&attest::interop::pae(payload_type, &payload));
+    let base64 = base64::engine::general_purpose::STANDARD;
+    let envelope = dir.path().join("statement.json");
+    std::fs::write(
+        &envelope,
+        serde_json::json!({
+            "payloadType": payload_type,
+            "payload": base64.encode(&payload),
+            "signatures": [{"keyid": id, "sig": base64.encode(signature.to_bytes())}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let run = |args: &[&str]| {
+        attest_cmd()
+            .args(args)
+            .current_dir(dir.path())
+            .assert()
+            .success()
+    };
+    let import = || {
+        attest_cmd()
+            .args(["import", "--format", "in-toto", "statement.json"])
+            .args(["--require", "signature"])
+            .current_dir(dir.path())
+            .assert()
+    };
+    let generated = run(&["keys", "generate", "--name", "release"]);
+    let release = String::from_utf8(generated.get_output().stdout.clone()).unwrap();
+    let release = release.trim();
+    import().code(0);
+
+    let policy = dir.path().join(".attest/trust/trust.toml");
+    let before = std::fs::read(&policy).unwrap();
+    run(&["keys", "revoke", &id]);
+    run(&["trust", "bundle", "--output", "b.json", "--key", release]);
+    run(&["trust", "import", "b.json", "--issuer", release]);
+    std::fs::write(&policy, before).unwrap();
+    import()
+        .code(1)
+        .stdout(predicates::str::contains("signed by revoked key"));
+}

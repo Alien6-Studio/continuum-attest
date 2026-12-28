@@ -282,7 +282,7 @@ fn a_partial_archive_does_not_meet_a_linkage_requirement() {
     let mut value: serde_yaml::Value =
         serde_yaml::from_str(&std::fs::read_to_string(&receipt).unwrap()).unwrap();
     value["causal_events"] =
-        serde_yaml::Value::Sequence(vec![serde_yaml::Value::String("evt-missing".into())]);
+        serde_yaml::Value::Sequence(vec![serde_yaml::Value::String("f".repeat(64))]);
     std::fs::write(&receipt, serde_yaml::to_string(&value).unwrap()).unwrap();
     let partial = dir.path().join("partial.attest.tar.zst");
     attest()

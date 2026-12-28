@@ -584,8 +584,10 @@ pub struct ImportReport {
 /// state, like `trust.toml`: each was verified when it was accepted.
 pub fn accepted_bundles(trust_dir: &Path) -> Result<Vec<TrustBundle>> {
     let dir = accepted_dir(trust_dir);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(Vec::new());
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err).with_context(|| format!("cannot read {}", dir.display())),
     };
     let mut bundles = Vec::new();
     for entry in entries {
@@ -595,6 +597,19 @@ pub fn accepted_bundles(trust_dir: &Path) -> Result<Vec<TrustBundle>> {
         }
     }
     Ok(bundles)
+}
+
+/// When the accepted bundles revoke this key: the earliest moment any of
+/// them gives, or `UtcTime::MIN` for a revocation without a date.
+pub fn bundled_revocation(trust_dir: &Path, public_key_hex: &str) -> Result<Option<UtcTime>> {
+    Ok(accepted_bundles(trust_dir)?
+        .iter()
+        .flat_map(|bundle| &bundle.keys)
+        .filter(|key| {
+            key.status == KeyStatus::Revoked && key.public_key.eq_ignore_ascii_case(public_key_hex)
+        })
+        .map(|key| key.revoked_at.unwrap_or(UtcTime::MIN))
+        .min())
 }
 
 /// Import a bundle into the workspace's trust store, or refresh from a
@@ -628,10 +643,13 @@ pub fn import(
     // however well-formed its bundle and whoever once pinned it. Its key
     // may be in someone else's hands; that is what revocation means.
     let local_policy = TrustPolicy::load(&trust_dir)?;
-    if local_policy
-        .entry(&issuer)
-        .is_some_and(|entry| entry.status == KeyStatus::Revoked)
-    {
+    let is_revoked = |authority: &Issuer| -> Result<bool> {
+        Ok(local_policy
+            .entry(&authority.key_id)
+            .is_some_and(|entry| entry.status == KeyStatus::Revoked)
+            || bundled_revocation(&trust_dir, &authority.public_key)?.is_some())
+    };
+    if is_revoked(&bundle.issuer)? {
         bail!(
             "bundle is issued by {}, which this store has revoked; a revoked authority cannot update it",
             issuer
@@ -654,12 +672,16 @@ pub fn import(
     let mut handover_from = None;
     match &previous {
         None if expected_issuer.is_none() => {
-            let predecessor = accepted_bundles(&trust_dir)?.into_iter().find(|accepted| {
-                accepted
-                    .successor
-                    .as_ref()
-                    .is_some_and(|s| s.key_id == issuer && s.public_key == bundle.issuer.public_key)
-            });
+            let mut predecessor = None;
+            for accepted in accepted_bundles(&trust_dir)? {
+                let names_issuer = accepted.successor.as_ref().is_some_and(|s| {
+                    s.key_id == issuer && s.public_key == bundle.issuer.public_key
+                });
+                if names_issuer && !is_revoked(&accepted.issuer)? {
+                    predecessor = Some(accepted);
+                    break;
+                }
+            }
             match predecessor {
                 Some(predecessor) => {
                     handover_from = Some((predecessor.issuer.key_id.clone(), predecessor.sequence));

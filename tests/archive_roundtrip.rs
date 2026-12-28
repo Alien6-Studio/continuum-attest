@@ -235,7 +235,8 @@ fn unresolved_chain_requires_allow_partial() {
     init_workspace(tmp.path());
     let id = generate_key(tmp.path(), "gappy");
     let receipt = run_signed(tmp.path(), &id);
-    add_causal_event(&receipt, "evt-missing");
+    let missing = "f".repeat(64);
+    add_causal_event(&receipt, &missing);
 
     let archive = tmp.path().join("partial.attest.tar.zst");
     attest()
@@ -250,7 +251,7 @@ fn unresolved_chain_requires_allow_partial() {
         .current_dir(tmp.path())
         .assert()
         .code(1)
-        .stderr(predicates::str::contains("evt-missing"));
+        .stderr(predicates::str::contains(&missing));
     assert!(!archive.exists(), "no archive on refused export");
 
     attest()
@@ -295,4 +296,41 @@ fn unresolved_chain_requires_allow_partial() {
     let summary = lines.last().expect("archive summary line");
     assert_eq!(summary["verdict"], "pass");
     assert_eq!(summary["partial"], true);
+}
+
+/// A causal event id names a file, and the receipt may be someone else's:
+/// only a digest is one, and it never leads out of the ledger.
+#[test]
+fn export_reads_nothing_outside_the_ledger() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_workspace(tmp.path());
+    let id = generate_key(tmp.path(), "exporter");
+    let receipt = run_signed(tmp.path(), &id);
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.json"), "{}").unwrap();
+    let archive = tmp.path().join("leak.attest.tar.zst");
+    let refused = |event_id: &str, code: i32| {
+        add_causal_event(&receipt, event_id);
+        attest()
+            .args(["causal", "export", "--receipt", receipt.to_str().unwrap()])
+            .args(["--output", archive.to_str().unwrap()])
+            .current_dir(tmp.path())
+            .assert()
+            .code(code);
+        assert!(!archive.exists());
+    };
+    refused(outside.path().join("secret").to_str().unwrap(), 2);
+
+    #[cfg(unix)]
+    {
+        let digest = "e".repeat(64);
+        let events = tmp.path().join(".attest/causal_ledger/events");
+        std::fs::create_dir_all(&events).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.json"),
+            events.join(format!("{digest}.json")),
+        )
+        .unwrap();
+        refused(&digest, 1);
+    }
 }

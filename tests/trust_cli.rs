@@ -835,3 +835,123 @@ fn a_bundle_issued_after_the_local_clock_is_not_current() {
         .assert()
         .code(1);
 }
+
+fn import(dir: &Path, bundle: &Path, extra: &[&str]) -> assert_cmd::assert::Assert {
+    let mut args = vec!["trust", "import", bundle.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    attest().args(&args).current_dir(dir).assert()
+}
+
+/// A mistyped store must not hand the decision to a key that came with the
+/// workspace being judged.
+#[test]
+fn a_named_trust_store_that_does_not_exist_is_refused() {
+    let (producer, _key, receipt) = producer_with_signed_receipt();
+    let parsed: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&receipt).unwrap()).unwrap();
+    let public_key = hex::decode(parsed["signer_public_key"].as_str().unwrap()).unwrap();
+    std::fs::write(producer.path().join(".attest/keys/public.key"), public_key).unwrap();
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let store = elsewhere.path().join("trsut");
+    assert_eq!(verify_with(producer.path(), &receipt, &store), 1);
+    std::fs::write(&store, "").unwrap();
+    assert_eq!(verify_with(producer.path(), &receipt, &store), 1);
+}
+
+/// With `trust.toml` rolled back, the retained bundles are what remembers a
+/// revocation: losing sight of them is a failure, not an empty record.
+#[test]
+fn unreadable_bundles_do_not_reinstate_a_revoked_key() {
+    let (producer, key, receipt) = producer_with_signed_receipt();
+    let release = generate(producer.path(), "release");
+    let first = bundle_to(producer.path(), "b1.json", &["--key", &release]);
+    let recipient = tempfile::tempdir().unwrap();
+    init(recipient.path());
+    let trust = recipient.path().join(".attest/trust");
+    import(recipient.path(), &first, &["--issuer", &release]).code(0);
+    let before = std::fs::read(trust.join("trust.toml")).unwrap();
+    assert_eq!(verify_with(producer.path(), &receipt, &trust), 0);
+
+    attest()
+        .args(["keys", "revoke", &key])
+        .current_dir(producer.path())
+        .assert()
+        .success();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let second = bundle_to(producer.path(), "b2.json", &["--key", &release]);
+    import(recipient.path(), &second, &[]).code(0);
+
+    std::fs::write(trust.join("trust.toml"), before).unwrap();
+    assert_eq!(verify_with(producer.path(), &receipt, &trust), 1);
+    std::fs::remove_dir_all(trust.join("bundles")).unwrap();
+    std::fs::write(trust.join("bundles"), "").unwrap();
+    assert_eq!(verify_with(producer.path(), &receipt, &trust), 1);
+}
+
+/// An authority another accepted bundle revokes can neither update the store
+/// nor hand over to a successor, even once `trust.toml` has forgotten it.
+#[test]
+fn an_issuer_revoked_by_a_retained_bundle_cannot_update_the_store() {
+    let org = tempfile::tempdir().unwrap();
+    init(org.path());
+    let release = generate(org.path(), "release");
+    let stolen = generate(org.path(), "stolen");
+    let next = generate(org.path(), "next");
+    let first = bundle_to(
+        org.path(),
+        "b1.json",
+        &["--key", &stolen, "--successor", &next],
+    );
+    let recipient = tempfile::tempdir().unwrap();
+    init(recipient.path());
+    import(recipient.path(), &first, &["--issuer", &stolen]).code(0);
+
+    let org_policy = org.path().join(".attest/trust/trust.toml");
+    let policy = recipient.path().join(".attest/trust/trust.toml");
+    let org_before = std::fs::read(&org_policy).unwrap();
+    let before = std::fs::read(&policy).unwrap();
+    attest()
+        .args(["keys", "revoke", &stolen])
+        .current_dir(org.path())
+        .assert()
+        .success();
+    let revoking = bundle_to(org.path(), "b2.json", &["--key", &release]);
+    import(recipient.path(), &revoking, &["--issuer", &release]).code(0);
+
+    // Whoever holds the stolen key does not list it as revoked.
+    std::fs::write(&org_policy, org_before).unwrap();
+    std::fs::write(&policy, &before).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    generate(org.path(), "mallory");
+    let forged = bundle_to(org.path(), "b3.json", &["--key", &stolen]);
+    import(recipient.path(), &forged, &[])
+        .code(1)
+        .stderr(predicates::str::contains("this store has revoked"));
+    let handed_over = bundle_to(org.path(), "b4.json", &["--key", &next]);
+    import(recipient.path(), &handed_over, &[])
+        .code(1)
+        .stderr(predicates::str::contains("name the issuer you expect"));
+    assert_eq!(std::fs::read(&policy).unwrap(), before);
+}
+
+#[test]
+fn an_issuer_revoked_locally_cannot_update_the_store() {
+    let org = tempfile::tempdir().unwrap();
+    init(org.path());
+    let release = generate(org.path(), "release");
+    let first = bundle_to(org.path(), "b1.json", &["--key", &release]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let second = bundle_to(org.path(), "b2.json", &["--key", &release]);
+    let recipient = tempfile::tempdir().unwrap();
+    init(recipient.path());
+    import(recipient.path(), &first, &["--issuer", &release]).code(0);
+    attest()
+        .args(["keys", "revoke", &release])
+        .current_dir(recipient.path())
+        .assert()
+        .success();
+    import(recipient.path(), &second, &[])
+        .code(1)
+        .stderr(predicates::str::contains("this store has revoked"));
+}

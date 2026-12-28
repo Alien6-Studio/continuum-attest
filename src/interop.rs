@@ -1214,9 +1214,23 @@ fn signature_check(
             None,
         );
     };
+    let bundled = match crate::trust::bundled_revocation(&trust_dir, &public_key_hex) {
+        Ok(bundled) => bundled,
+        Err(err) => {
+            return (
+                check(
+                    "signature",
+                    CheckStatus::Fail,
+                    format!("cannot load trust store: {err:#}"),
+                ),
+                None,
+            )
+        }
+    };
+    let local = (entry.status == crate::keys::KeyStatus::Revoked)
+        .then(|| entry.revoked_at.unwrap_or(UtcTime::MIN));
     {
-        if entry.status == crate::keys::KeyStatus::Revoked {
-            let revoked_at = entry.revoked_at.unwrap_or(UtcTime::MIN);
+        if let Some(revoked_at) = local.into_iter().chain(bundled).min() {
             if !options.trust_statement_time {
                 return (
                     check(
@@ -1237,7 +1251,7 @@ fn signature_check(
             let finished =
                 UtcTime::parse_rfc3339(&statement.predicate.run_details.metadata.finished_on)
                     .unwrap_or(UtcTime::MAX);
-            if finished > revoked_at {
+            if finished >= revoked_at {
                 return (
                     check(
                         "signature",
