@@ -980,11 +980,12 @@ fn key_trust_in_store(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyT
         anyhow::bail!("{} is not a directory", store.display());
     }
 
-    let local_key = opts
-        .workspace
-        .join(".attest")
-        .join("keys")
-        .join("public.key");
+    workspace_key_trust(&opts.workspace, public_key_hex)
+}
+
+/// Without a trust store, only the workspace's own signing key is trusted.
+fn workspace_key_trust(workspace: &Path, public_key_hex: &str) -> Result<KeyTrust> {
+    let local_key = workspace.join(".attest").join("keys").join("public.key");
     if local_key.is_file() {
         let bytes = std::fs::read(&local_key)?;
         if bytes.len() == 32 && hex::encode(&bytes) == public_key_hex {
