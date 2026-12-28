@@ -324,8 +324,16 @@ pub fn export_archive(
         .join("events");
     let mut missing: Vec<String> = Vec::new();
     for event_id in &receipt.causal_events {
+        // The id becomes a file name, and the receipt may not be ours.
+        anyhow::ensure!(
+            event_id.len() == 64
+                && event_id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "invalid causal event id {event_id:?}"
+        );
         let candidate = events_dir.join(format!("{}.json", event_id));
-        if candidate.is_file() {
+        if std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_file()) {
             entries.push(ArchiveEntry {
                 path: format!("events/{}.json", event_id),
                 bytes: std::fs::read(&candidate)?,

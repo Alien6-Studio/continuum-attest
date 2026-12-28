@@ -232,10 +232,58 @@ assert s.count(old) == 1, "bundle sequence check moved"
 new = s.replace(old, "Some(previous) if false && bundle.sequence < previous.sequence => bail!(")'
 
 mutate "a revoked authority cannot update the store" src/trust.rs \
-  security_invariants forging_a_trust_update_with_a_revoked_authority_is_refused \
+  trust_cli an_issuer_revoked_locally_cannot_update_the_store \
   'old = ".is_some_and(|entry| entry.status == KeyStatus::Revoked)"
 assert s.count(old) == 1, "revoked-issuer check moved"
 new = s.replace(old, ".is_some_and(|entry| false && entry.status == KeyStatus::Revoked)")'
+
+mutate "an authority a retained bundle revokes cannot update the store" src/trust.rs \
+  trust_cli an_issuer_revoked_by_a_retained_bundle_cannot_update_the_store \
+  'old = "|| bundled_revocation(&trust_dir, &authority.public_key)?.is_some())"
+assert s.count(old) == 1, "protection moved"
+new = s.replace(old, "|| false)")'
+
+mutate "a revoked predecessor cannot hand over" src/trust.rs \
+  trust_cli an_issuer_revoked_by_a_retained_bundle_cannot_update_the_store \
+  'old = "if names_issuer && !is_revoked(&accepted.issuer)? {"
+assert s.count(old) == 1, "protection moved"
+new = s.replace(old, "if names_issuer {")'
+
+mutate "unreadable bundles are an error" src/trust.rs \
+  trust_cli unreadable_bundles_do_not_reinstate_a_revoked_key \
+  'old = "Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),"
+assert s.count(old) == 1, "protection moved"
+new = s.replace(old, "Err(_) if true => return Ok(Vec::new()),")'
+
+mutate "a named trust store must exist" src/verify.rs \
+  trust_cli a_named_trust_store_that_does_not_exist_is_refused \
+  'old = "if opts.trust_store.is_some() || store.try_exists()? {"
+assert s.count(old) == 1, "protection moved"
+new = s.replace(old, "if false {")'
+
+mutate "revoking again keeps the first date" src/keys.rs \
+  keys_cli revoking_again_does_not_move_the_revocation \
+  'old = "Some(entry) if entry.status == KeyStatus::Revoked => Ok(true),"
+assert s.count(old) == 1, "protection moved"
+new = s.replace(old, "Some(entry) if false && entry.status == KeyStatus::Revoked => Ok(true),")'
+
+mutate "DSSE import honours bundled revocations" src/interop.rs \
+  interop_cli import_honours_revocations_held_in_accepted_bundles \
+  'old = "local.into_iter().chain(bundled).min()"
+assert s.count(old) == 1, "protection moved"
+new = s.replace(old, "local.into_iter().chain(bundled.filter(|_| false)).min()")'
+
+mutate "a causal event id is a digest" src/archive.rs \
+  archive_roundtrip export_reads_nothing_outside_the_ledger \
+  'old = "event_id.len() == 64\n                &&"
+assert s.count(old) == 1, "protection moved"
+new = s.replace(old, "true || event_id.len() == 64\n                &&")'
+
+mutate "causal export follows no symbolic link" src/archive.rs \
+  archive_roundtrip export_reads_nothing_outside_the_ledger \
+  'old = "std::fs::symlink_metadata(&candidate)"
+assert s.count(old) == 1, "protection moved"
+new = s.replace(old, "std::fs::metadata(&candidate)")'
 
 mutate "a skipped check does not satisfy a requirement" src/verify.rs \
   security_invariants forging_acceptance_by_leaving_a_required_check_unperformed_is_refused \

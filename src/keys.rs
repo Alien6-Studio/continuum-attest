@@ -361,11 +361,13 @@ impl KeyStore {
         Ok(id)
     }
 
-    /// Mark a key as revoked at `now`. Never deletes files.
+    /// Mark a key as revoked at `now`. Never deletes files. A key already
+    /// revoked keeps its date: a later one would reopen a window.
     /// Returns false when the id is unknown (verification-meaningful failure).
     pub fn revoke(&self, id: &str) -> Result<bool> {
         let mut policy = TrustPolicy::load(&self.trust_dir())?;
         match policy.keys.iter_mut().find(|k| k.id == id) {
+            Some(entry) if entry.status == KeyStatus::Revoked => Ok(true),
             Some(entry) => {
                 entry.status = KeyStatus::Revoked;
                 entry.revoked_at = Some(UtcTime::now());

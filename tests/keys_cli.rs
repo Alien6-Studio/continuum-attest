@@ -432,3 +432,23 @@ fn trust_policy_that_contradicts_its_key_files_is_refused() {
         .failure()
         .stderr(predicates::str::contains("is missing"));
 }
+
+/// Revoking twice keeps the first date: a later one would accept what was
+/// signed in between.
+#[test]
+fn revoking_again_does_not_move_the_revocation() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_workspace(tmp.path());
+    let id = generate(tmp.path(), "twice");
+    let revoke = || {
+        attest()
+            .args(["keys", "revoke", &id])
+            .current_dir(tmp.path())
+            .assert()
+            .code(0);
+        std::fs::read_to_string(tmp.path().join(".attest/trust/trust.toml")).unwrap()
+    };
+    let first = revoke();
+    assert!(first.contains("revoked_at"));
+    assert_eq!(revoke(), first);
+}
