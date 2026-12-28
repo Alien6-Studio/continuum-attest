@@ -1,7 +1,8 @@
-# 1.0.0 — Distant Bloom
+# 1.0.1 — Distant Bloom security fixes
 
-Distant Bloom defines the verification contract for retaining receipts and
-checking release evidence offline with independently configured trust.
+Security release: upgrade from 1.0.0. It closes several ways to bypass trust
+and revocation checks, and a causal export that could read files outside the
+ledger.
 
 ## Install
 
@@ -13,15 +14,25 @@ available, use Rust 1.89 or later.
 cargo install continuum-attest --version __VERSION__ --locked
 ```
 
-## Upgrade from 0.4.0
+## Upgrade from 1.0.0
 
-Receipt schema 3 keeps its signing encoding. This release tightens parsing
-and revocation checks, preserves revocations from accepted bundles and
-refuses unsupported formats with an explicit diagnostic. Rust code using
-public `chrono::DateTime<Utc>` fields moves to `attest::utc::UtcTime`.
+A `--trust-store` that is missing or not a directory now fails verification.
+1.0.0 could fall back to a key found in the workspace, so a mistyped path
+could pass: check the paths your jobs use.
 
-See the [Distant Bloom notes](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/docs/releases/1.0.0.md)
-for compatibility, threat model, support and performance details.
+- Accepted bundles that cannot be read are an error.
+- An authority revoked by an accepted bundle can neither update the store nor
+  hand over to a successor.
+- SLSA import honours revocations held in accepted bundles.
+- Revoking a key again keeps the first date. If you revoked a key twice with
+  1.0.0, check its date in `trust.toml`.
+- `causal export` accepts only digests as event ids and follows no symbolic
+  link. Archives exported from receipts you did not produce may hold a file
+  from your machine: check them.
+
+Formats are unchanged. See the
+[Distant Bloom notes](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/docs/releases/1.0.0.md)
+for the 1.0 contract.
 
 ## Verify the download
 
