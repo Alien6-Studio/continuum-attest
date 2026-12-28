@@ -34,8 +34,6 @@ Thumbs.db
 *.temp
 
 # Code analysis reports
-target/tarpaulin-report.xml
-target/tarpaulin-report.html
 target/criterion/
 
 # Security analysis reports
