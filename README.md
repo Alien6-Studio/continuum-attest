@@ -176,13 +176,12 @@ against your source. Some properties are still missing, and several guarantees
 are narrower than their names suggest; we would rather say so here than let
 you discover it during an audit:
 
-- **The causal root is anchored, but never published.** The root is covered by
-  the receipt's signature, and `--timestamp` puts an RFC 3161 authority over
-  that signature, so an anchored history cannot be rewritten afterwards. What
-  is missing is a public log: nobody can query anything to learn that a root
-  existed, so a withheld receipt, or two different histories shown to two
-  different people, would go unnoticed. Anchoring and transparency are
-  different properties and this has only the first.
+- **The causal root is published only if you ask.** The receipt's signature
+  covers the root, and `--timestamp` dates that signature. Without log
+  publication, a withheld receipt, or two histories shown to two people, would
+  go unnoticed. With it, inclusion in the log is verifiable offline, but only
+  comparing checkpoints with others exposes a log that shows different views.
+  See the [publication guide](docs/publication.md).
 - **The signer is a public key, not a person.** An Ed25519 key in a trust store
   has no binding to a legal identity.
 - **A key file is not trust, and trust is not permission to sign.** A `.pub`
@@ -190,7 +189,8 @@ you discover it during an audit:
   anyone vouches for it, and only a key it lists as `trusted` can sign new
   receipts, even when its private half is local. A policy with a status
   outside `trusted`/`revoked`, or naming a key whose file is missing or
-  holds another key, does not load at all.
+  holds another key, does not load at all. A `--trust-store` that does
+  not exist fails the check; it never falls back to a key in the workspace.
 - **Inputs are held still only inside a capsule, and the receipt says so.**
   A capsule step reads its declared inputs from a snapshot copied and hashed
   when the receipt's input hash was taken, mounted read-only at the input's
@@ -302,10 +302,10 @@ to ask you to trust an unattested download.
 
 ## Status
 
-See [GitHub Releases](https://github.com/Alien6-Studio/continuum-attest/releases)
-for published versions and downloads. [Distant Bloom 1.0.0](docs/releases/1.0.0.md)
-defines the verification contract first proposed in
-[1.0.0-rc.1](docs/releases/1.0.0-rc.1.md).
+The current release is 1.0.1, a security release: upgrade from 1.0.0. See
+[GitHub Releases](https://github.com/Alien6-Studio/continuum-attest/releases)
+for downloads and changes, and the [1.0.0 notes](docs/releases/1.0.0.md) for
+the verification contract.
 
 Existing GitHub and GitLab jobs can wrap their build command, sign its receipt,
 and publish a release evidence archive. The recipient can check artifact bytes
@@ -316,41 +316,17 @@ path requires Cosign 3 and a separately provisioned Sigstore trusted root.
 See the [producer and recipient guide](docs/ci-adoption.md) for both CI systems,
 policy examples and rejection scenarios.
 
-Receipt schema 3 keeps its signing encoding. The Distant Bloom notes
-describe the tighter parsing rules. Wrapped receipts record their execution
-mode and canonical command arguments for independent recomputation.
-Local key signing,
-trust bundles, capsules, causal archives and in-toto/SLSA interop remain
-available. The release archive uses [`attest-evidence/v2`](docs/evidence-format.md);
-its verdict includes artifact, workflow identity, capsule and causal completeness
-checks and is separate from the
-receipt-file JSON schema.
-
-**Glass Ocean** adds explicit causal-root commitment publication and offline
-inclusion/checkpoint comparison. The
-[publication guide](docs/publication.md) documents the disclosure decision,
-independent log trust and optional CI integration. Log publication stays off
-until explicitly configured; building alone does not send a log entry.
+Publishing a causal root to a transparency log stays off until you configure
+it; building alone sends nothing.
 
 Interfaces that carry a `schema_version` (receipts, `attest.yaml`) follow a
 documented compatibility policy: older receipts stay verifiable, and a receipt
 from a newer version tells you to upgrade rather than failing obscurely.
 
 Product documentation lives at
-[attest.continuu.ms](https://attest.continuu.ms/en/docs/). This repository holds
-the source, the tests and the CI templates. The normative specifications are
-published there too:
-
-- [Receipt format](https://attest.continuu.ms/en/docs/receipt-format/) — the receipt wire format, the `attest-manifest/v1`
-  hashing rules, the canonical signing bytes and the trust store. Specified in
-  enough detail to write an independent verifier without reading the Rust,
-  which is what "anyone can check it" has to mean. The trust bundle format
-  and the receipt's `isolation` block are new in 0.2; until their pages are
-  published there, `src/trust.rs` and `src/sandbox/mod.rs` carry the
-  normative description, and `schemas/` the JSON contract.
-- [Plugin protocol](https://attest.continuu.ms/en/docs/plugin-protocol/) — the
-  boundary a plugin may not cross. A specification, not a feature of this
-  release: `attest` spawns nothing.
+[attest.continuu.ms](https://attest.continuu.ms/en/docs/). The normative
+[specifications](docs/specifications/) are versioned here, in enough detail to
+write an independent verifier without reading the Rust.
 
 What is shipped and what comes next is in [ROADMAP.md](ROADMAP.md).
 
