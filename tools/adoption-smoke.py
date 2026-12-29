@@ -18,121 +18,180 @@ import subprocess
 import tempfile
 
 
-def identity_smoke(binary, phase, state, source, trusted_root, provider="github"):
-    environment = os.environ.copy()
-    environment.pop("ATTEST_KEYS_DIR", None)
-    producer, recipient, delivery = (state / name for name in ("producer", "recipient", "delivery"))
+ARTIFACT = "artifact.bin"
+ARCHIVE = "release.attest.tar.zst"
+PROJECTION = "projection.json"
+PRIVATE_KEYS = ".attest/keys"
+TRUST_STORE = ".attest/trust"
+SUBSTITUTE = b"substituted artifact\n"
 
-    def run(arguments, cwd, expected=0):
-        result = subprocess.run([str(binary), *arguments], cwd=cwd, env=environment,
+
+def workload_claims(provider, environment):
+    """The identity the CI provider is expected to certify for this job."""
+    if provider == "gitlab":
+        repository = environment["CI_PROJECT_URL"]
+        ref = ("refs/tags/" + environment["CI_COMMIT_TAG"] if environment.get("CI_COMMIT_TAG")
+               else "refs/heads/" + environment["CI_COMMIT_BRANCH"])
+        return {
+            "issuer": environment["CI_SERVER_URL"],
+            "repository": repository,
+            "workflow": repository + "//" + environment.get("CI_CONFIG_PATH", ".gitlab-ci.yml") + "@" + ref,
+            "revision": environment["CI_COMMIT_SHA"],
+        }
+    return {
+        "issuer": "https://token.actions.githubusercontent.com",
+        "repository": "https://github.com/" + environment["GITHUB_REPOSITORY"],
+        "workflow": "https://github.com/" + environment["GITHUB_WORKFLOW_REF"],
+        "revision": environment["GITHUB_SHA"],
+    }
+
+
+def has_check(verdict, name, status, detail=""):
+    return any(check["name"] == name and check["status"] == status and detail in check.get("detail", "")
+               for check in verdict["checks"])
+
+
+class IdentitySmoke:
+    """Both phases of the workload-identity handoff, sharing one state directory."""
+
+    def __init__(self, binary, state, provider):
+        self.binary = binary
+        self.state = state
+        self.provider = provider
+        self.environment = os.environ.copy()
+        self.environment.pop("ATTEST_KEYS_DIR", None)
+        self.producer, self.recipient, self.delivery = (
+            state / name for name in ("producer", "recipient", "delivery"))
+        self.policy_path = self.recipient / "workflow-policy.json"
+        self.projection = self.recipient / PROJECTION
+        self.archive = self.delivery / ARCHIVE
+
+    def run(self, arguments, cwd, expected=0):
+        result = subprocess.run([str(self.binary), *arguments], cwd=cwd, env=self.environment,
                                 capture_output=True, text=True)
         assert result.returncode == expected, result.stdout + result.stderr
         return result.stdout
 
-    policy_path = recipient / "workflow-policy.json"
-    if phase == "produce":
-        if provider == "gitlab":
-            revision = environment["CI_COMMIT_SHA"]
-            repository = environment["CI_PROJECT_URL"]
-            issuer = environment["CI_SERVER_URL"]
-            ref = ("refs/tags/" + environment["CI_COMMIT_TAG"] if environment.get("CI_COMMIT_TAG")
-                   else "refs/heads/" + environment["CI_COMMIT_BRANCH"])
-            workflow = repository + "//" + environment.get("CI_CONFIG_PATH", ".gitlab-ci.yml") + "@" + ref
-        else:
-            revision = environment["GITHUB_SHA"]
-            repository = "https://github.com/" + environment["GITHUB_REPOSITORY"]
-            issuer = "https://token.actions.githubusercontent.com"
-            workflow = "https://github.com/" + environment["GITHUB_WORKFLOW_REF"]
-    archive = delivery / "release.attest.tar.zst"
-    if phase == "produce":
-        state.mkdir()
-        recipient.mkdir()
-        delivery.mkdir()
+    def keep(self, name, verdict):
+        (self.recipient / name).write_text(json.dumps(verdict, indent=2) + "\n")
+
+    def produce(self, source, trusted_root):
+        claims = workload_claims(self.provider, self.environment)
+        for directory in (self.state, self.recipient, self.delivery):
+            directory.mkdir()
+        self.check_out(source, claims)
+        receipt = self.build()
+        bundle = self.sign(receipt)
+        self.run(["evidence", "pack", str(receipt), "--identity-bundle", str(bundle),
+                  "--output", str(self.archive)], self.producer)
+        shutil.copyfile(self.producer / ARTIFACT, self.delivery / ARTIFACT)
+        # Supplied by the separate TUF bootstrap, never read from the bundle.
+        shutil.copyfile(trusted_root, self.recipient / "trusted-root.json")
+        self.policy_path.write_text(json.dumps({**claims, "trusted_root": "trusted-root.json"}))
+        self.run(["export", "--receipt", str(receipt), "--format", "in-toto",
+                  "--identity-bundle", str(bundle), "--identity-policy", str(self.policy_path),
+                  "--output", str(self.projection)], self.producer)
+        shutil.rmtree(self.producer)
+        print(f"Fresh native receipt and {self.provider} OIDC identity prepared; producer removed")
+
+    def check_out(self, source, claims):
         # Copy git objects instead of sharing the checkout or touching its trust store.
-        subprocess.run(["git", "clone", "--no-hardlinks", "--no-checkout", str(source), str(producer)], check=True)
-        subprocess.run(["git", "-C", str(producer), "checkout", "--detach", revision], check=True)
-        subprocess.run(["git", "-C", str(producer), "remote", "set-url", "origin", repository], check=True)
-        report = producer / "wrap.json"
-        run(["run", "--wrap", "--name", provider + "-oidc-smoke", "--input", "Cargo.toml",
-             "--output", "artifact.bin", "--report", str(report), "--", "sh", "-c",
-             'test ! -d .attest/keys && cp Cargo.toml artifact.bin'], producer)
+        producer = str(self.producer)
+        subprocess.run(["git", "clone", "--no-hardlinks", "--no-checkout", str(source), producer], check=True)
+        subprocess.run(["git", "-C", producer, "checkout", "--detach", claims["revision"]], check=True)
+        subprocess.run(["git", "-C", producer, "remote", "set-url", "origin", claims["repository"]], check=True)
+
+    def build(self):
+        report = self.producer / "wrap.json"
+        self.run(["run", "--wrap", "--name", self.provider + "-oidc-smoke", "--input", "Cargo.toml",
+                  "--output", ARTIFACT, "--report", str(report), "--", "sh", "-c",
+                  'test ! -d .attest/keys && cp Cargo.toml artifact.bin'], self.producer)
         receipt = Path(json.loads(report.read_text())["receipt"])
         if not receipt.is_absolute():
-            receipt = producer / receipt
-        assert not (producer / ".attest/keys").exists()
-        key = run(["keys", "generate", "--name", "oidc-smoke"], producer).strip()
-        public = recipient / "approved-release.pub"
-        run(["keys", "export", key, "--output", str(public)], producer)
-        run(["sign", str(receipt), "--key", key], producer)
-        bundle = state / "identity.sigstore.json"
-        identity_command = ["identity", "sign", str(receipt), "--bundle", str(bundle)]
-        if provider == "gitlab":
-            identity_command.extend(["--identity-token-env", "ATTEST_CI_ID_TOKEN"])
-        run(identity_command, producer)
-        run(["evidence", "pack", str(receipt), "--identity-bundle", str(bundle), "--output", str(archive)], producer)
-        run(["keys", "import", str(public), "--name", "approved-release"], recipient)
-        shutil.copyfile(producer / "artifact.bin", delivery / "artifact.bin")
-        # Supplied by the separate TUF bootstrap, never read from the bundle.
-        shutil.copyfile(trusted_root, recipient / "trusted-root.json")
-        policy_path.write_text(json.dumps({
-            "issuer": issuer, "repository": repository, "workflow": workflow,
-            "revision": revision, "trusted_root": "trusted-root.json",
-        }))
-        run(["export", "--receipt", str(receipt), "--format", "in-toto",
-             "--identity-bundle", str(bundle), "--identity-policy", str(policy_path),
-             "--output", str(recipient / "projection.json")], producer)
-        shutil.rmtree(producer)
-        print(f"Fresh native receipt and {provider} OIDC identity prepared; producer removed")
-        return
+            receipt = self.producer / receipt
+        assert not (self.producer / PRIVATE_KEYS).exists()
+        return receipt
 
-    assert not producer.exists() and not (recipient / ".attest/keys").exists()
-    environment["TUF_ROOT"] = str(state / "empty-offline-tuf")
-    verify = ["evidence", "verify", str(archive), "--trust-store", ".attest/trust",
-              "--identity-policy", str(policy_path), "--artifact-root", str(delivery), "--format", "json"]
-    accepted = json.loads(run(verify, recipient))
-    checks = {check["name"]: check["status"] for check in accepted["checks"]}
-    assert accepted["verdict"] == "pass" and all(checks[name] == "pass" for name in ("signature", "identity", "artifacts")), accepted
-    policy = json.loads(policy_path.read_text())
-    expected_claims = {key: policy[key] for key in ("issuer", "repository", "workflow", "revision")}
-    assert accepted["identity"]["verified"] == expected_claims, accepted
-    assert all(accepted["identity"]["required"][key] == value for key, value in expected_claims.items()), accepted
-    assert "identity" in accepted["policy"]["required"], accepted
-    principals = accepted["identity"]["principals"]
-    assert principals["evidence_producer"] == accepted["signed_by"], accepted
-    assert principals["workflow"] == policy["workflow"] and principals["artifact_signer"] is None, accepted
-    imported = json.loads(run([
-        "import", str(recipient / "projection.json"), "--format", "in-toto",
-        "--trust-store", ".attest/trust", "--identity-policy", str(policy_path),
-        "--artifact-root", str(delivery), "--require", "signature,identity,artifacts,success",
-        "--report", "json"], recipient))
-    assert imported["verdict"] == "pass", imported
-    assert imported["identity"]["verified"] == expected_claims, imported
-    envelope = json.loads((recipient / "projection.json").read_text())
-    projection = json.loads(base64.b64decode(envelope["payload"], validate=True))
-    assert projection["predicate"]["runDetails"]["builder"]["id"] == policy["workflow"], projection
-    (recipient / "imported-projection.json").write_text(json.dumps(imported, indent=2) + "\n")
-    (recipient / "accepted.json").write_text(json.dumps(accepted, indent=2) + "\n")
-    original = (delivery / "artifact.bin").read_bytes()
-    (delivery / "artifact.bin").write_bytes(b"substituted artifact\n")
-    replaced = json.loads(run(verify, recipient, expected=1))
-    assert any(c["name"] == "artifacts" and c["status"] == "fail" for c in replaced["checks"]), replaced
-    (recipient / "replaced-artifact.json").write_text(json.dumps(replaced, indent=2) + "\n")
-    (delivery / "artifact.bin").write_bytes(original)
-    approved = policy_path.read_text()
-    unauthorized = json.loads(approved)
-    unauthorized["workflow"] = policy["repository"] + "/unapproved-workflow.yml@refs/heads/unapproved"
-    policy_path.write_text(json.dumps(unauthorized))
-    refused = json.loads(run(verify, recipient, expected=1))
-    assert refused["verdict"] == "fail", refused
-    assert any(c["name"] == "identity" and c["status"] == "fail"
-               and "certificate identity" in c["detail"] for c in refused["checks"]), refused
-    assert any(c["name"] == "signature" and c["status"] == "pass" for c in refused["checks"]), refused
-    assert refused["identity"]["verified"] is None, refused
-    assert refused["identity"]["principals"]["workflow"] is None, refused
-    (recipient / "unauthorized-workflow.json").write_text(json.dumps(refused, indent=2) + "\n")
-    policy_path.write_text(approved)
-    assert json.loads(run(verify, recipient))["verdict"] == "pass"
-    print(f"Fresh {provider} OIDC receipt verified offline; replaced artifact and unauthorized workflow rejected")
+    def sign(self, receipt):
+        key = self.run(["keys", "generate", "--name", "oidc-smoke"], self.producer).strip()
+        public = self.recipient / "approved-release.pub"
+        self.run(["keys", "export", key, "--output", str(public)], self.producer)
+        self.run(["sign", str(receipt), "--key", key], self.producer)
+        bundle = self.state / "identity.sigstore.json"
+        arguments = ["identity", "sign", str(receipt), "--bundle", str(bundle)]
+        if self.provider == "gitlab":
+            arguments.extend(["--identity-token-env", "ATTEST_CI_ID_TOKEN"])
+        self.run(arguments, self.producer)
+        self.run(["keys", "import", str(public), "--name", "approved-release"], self.recipient)
+        return bundle
+
+    def evidence_verdict(self, expected=0):
+        return json.loads(self.run([
+            "evidence", "verify", str(self.archive), "--trust-store", TRUST_STORE,
+            "--identity-policy", str(self.policy_path), "--artifact-root", str(self.delivery),
+            "--format", "json"], self.recipient, expected))
+
+    def verify(self):
+        assert not self.producer.exists() and not (self.recipient / PRIVATE_KEYS).exists()
+        self.environment["TUF_ROOT"] = str(self.state / "empty-offline-tuf")
+        policy = json.loads(self.policy_path.read_text())
+        claims = {key: policy[key] for key in ("issuer", "repository", "workflow", "revision")}
+        accepted = self.accept_delivery(claims)
+        imported = self.accept_projection(claims)
+        self.keep("imported-projection.json", imported)
+        self.keep("accepted.json", accepted)
+        self.refuse_replaced_artifact()
+        self.refuse_unauthorized_workflow(policy)
+        assert self.evidence_verdict()["verdict"] == "pass"
+        print(f"Fresh {self.provider} OIDC receipt verified offline; replaced artifact and unauthorized workflow rejected")
+
+    def accept_delivery(self, claims):
+        accepted = self.evidence_verdict()
+        assert accepted["verdict"] == "pass", accepted
+        assert all(has_check(accepted, name, "pass") for name in ("signature", "identity", "artifacts")), accepted
+        identity = accepted["identity"]
+        assert identity["verified"] == claims, accepted
+        assert all(identity["required"][key] == value for key, value in claims.items()), accepted
+        assert "identity" in accepted["policy"]["required"], accepted
+        principals = identity["principals"]
+        assert principals["evidence_producer"] == accepted["signed_by"], accepted
+        assert principals["workflow"] == claims["workflow"] and principals["artifact_signer"] is None, accepted
+        return accepted
+
+    def accept_projection(self, claims):
+        imported = json.loads(self.run([
+            "import", str(self.projection), "--format", "in-toto",
+            "--trust-store", TRUST_STORE, "--identity-policy", str(self.policy_path),
+            "--artifact-root", str(self.delivery), "--require", "signature,identity,artifacts,success",
+            "--report", "json"], self.recipient))
+        assert imported["verdict"] == "pass", imported
+        assert imported["identity"]["verified"] == claims, imported
+        envelope = json.loads(self.projection.read_text())
+        projection = json.loads(base64.b64decode(envelope["payload"], validate=True))
+        assert projection["predicate"]["runDetails"]["builder"]["id"] == claims["workflow"], projection
+        return imported
+
+    def refuse_replaced_artifact(self):
+        artifact = self.delivery / ARTIFACT
+        original = artifact.read_bytes()
+        artifact.write_bytes(SUBSTITUTE)
+        replaced = self.evidence_verdict(expected=1)
+        assert has_check(replaced, "artifacts", "fail"), replaced
+        self.keep("replaced-artifact.json", replaced)
+        artifact.write_bytes(original)
+
+    def refuse_unauthorized_workflow(self, policy):
+        approved = self.policy_path.read_text()
+        workflow = policy["repository"] + "/unapproved-workflow.yml@refs/heads/unapproved"
+        self.policy_path.write_text(json.dumps({**policy, "workflow": workflow}))
+        refused = self.evidence_verdict(expected=1)
+        assert refused["verdict"] == "fail", refused
+        assert has_check(refused, "identity", "fail", "certificate identity"), refused
+        assert has_check(refused, "signature", "pass"), refused
+        assert refused["identity"]["verified"] is None, refused
+        assert refused["identity"]["principals"]["workflow"] is None, refused
+        self.keep("unauthorized-workflow.json", refused)
+        self.policy_path.write_text(approved)
 
 
 def smoke(binary):
@@ -163,7 +222,7 @@ def smoke(binary):
         report = producer / "wrap.json"
         command(producer, [
             "run", "--wrap", "--name", "release-smoke",
-            "--input", "source.txt", "--output", "artifact.bin",
+            "--input", "source.txt", "--output", ARTIFACT,
             "--report", str(report), "--", "sh", "-c",
             'test ! -d .attest/keys && test -z "${ATTEST_KEYS_DIR:-}" && cp source.txt artifact.bin',
         ])
@@ -173,24 +232,24 @@ def smoke(binary):
         receipt = Path(wrapped["receipt"])
         if not receipt.is_absolute():
             receipt = producer / receipt
-        assert not (producer / ".attest/keys").exists(), "build unexpectedly created a signing key"
+        assert not (producer / PRIVATE_KEYS).exists(), "build unexpectedly created a signing key"
 
         # Production has finished. No private key existed while it ran.
         key_id = command(producer, ["keys", "generate", "--name", "release-smoke"]).strip()
         public_key = recipient / "approved-release.pub"
         command(producer, ["keys", "export", key_id, "--output", str(public_key)])
         command(producer, ["sign", str(receipt), "--key", key_id])
-        archive = delivery / "release.attest.tar.zst"
+        archive = delivery / ARCHIVE
         command(producer, ["evidence", "pack", str(receipt), "--output", str(archive)])
-        shutil.copyfile(producer / "artifact.bin", delivery / "artifact.bin")
+        shutil.copyfile(producer / ARTIFACT, delivery / ARTIFACT)
 
         # This explicit import is the recipient's independent trust decision;
         # no key or policy from inside the evidence is automatically trusted.
         command(recipient, ["keys", "import", str(public_key), "--name", "approved-release"])
-        assert not (recipient / ".attest/keys").exists(), "recipient received private keys"
+        assert not (recipient / PRIVATE_KEYS).exists(), "recipient received private keys"
         shutil.rmtree(producer)
         verify = [
-            "evidence", "verify", str(archive), "--trust-store", ".attest/trust",
+            "evidence", "verify", str(archive), "--trust-store", TRUST_STORE,
             "--artifact-root", str(delivery), "--format", "json",
         ]
         accepted = json.loads(command(recipient, verify))
@@ -198,14 +257,14 @@ def smoke(binary):
         checks = {check["name"]: check["status"] for check in accepted["checks"]}
         assert checks["signature"] == checks["artifacts"] == "pass", checks
 
-        (delivery / "artifact.bin").write_bytes(b"substituted artifact\n")
+        (delivery / ARTIFACT).write_bytes(SUBSTITUTE)
         substituted = json.loads(command(recipient, verify, expected=1))
         assert substituted["verdict"] == "fail", substituted
         assert any(
             check["name"] == "artifacts" and check["status"] == "fail"
             for check in substituted["checks"]
         ), substituted
-        (delivery / "artifact.bin").write_bytes(original)
+        (delivery / ARTIFACT).write_bytes(original)
 
         # Local evidence may not satisfy a recipient requiring CI identity.
         policy = recipient / "required-workflow.json"
@@ -240,7 +299,10 @@ if __name__ == "__main__":
     if options.identity_phase:
         if not options.state or (options.identity_phase == "produce" and not options.trusted_root):
             parser.error("identity mode requires --state; production also requires --trusted-root")
-        identity_smoke(options.attest.resolve(strict=True), options.identity_phase,
-                       options.state.resolve(), options.source.resolve(), options.trusted_root, options.provider)
+        identity = IdentitySmoke(options.attest.resolve(strict=True), options.state.resolve(), options.provider)
+        if options.identity_phase == "produce":
+            identity.produce(options.source.resolve(), options.trusted_root)
+        else:
+            identity.verify()
     else:
         smoke(options.attest.resolve(strict=True))

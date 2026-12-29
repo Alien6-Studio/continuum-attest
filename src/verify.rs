@@ -390,6 +390,57 @@ pub fn read_bounded(path: &Path, limit: u64, what: &'static str) -> Result<Vec<u
     Ok(std::fs::read(path)?)
 }
 
+/// The receipt's schema version, when it is newer than this build supports.
+fn newer_schema_version(value: &serde_yaml::Value) -> Option<u64> {
+    value
+        .get("schema_version")
+        .and_then(|v| v.as_u64())
+        .filter(|v| *v > crate::storage::RECEIPT_SCHEMA_VERSION as u64)
+}
+
+/// The checks that need a parsed receipt, reported as not performed.
+fn checks_skipped_by_schema() -> impl Iterator<Item = Check> {
+    ["consistency", "signature", "timestamp", "recompute"]
+        .into_iter()
+        .map(|name| check(name, CheckStatus::Skipped, "schema check failed"))
+}
+
+fn unknown_execution() -> ExecutionOutcome {
+    ExecutionOutcome {
+        outcome: "unknown".to_string(),
+        failed_steps: 0,
+    }
+}
+
+/// The verdict on a receipt written by a newer attest: nothing in it can be
+/// read safely, so the schema check fails and every other check is skipped.
+fn newer_schema_verdict(receipt: String, version: u64, policy: &Policy) -> ReceiptVerdict {
+    let mut checks = vec![check(
+        "schema",
+        CheckStatus::Fail,
+        format!(
+            "receipt schema_version {} is newer than the latest supported version ({}); upgrade attest to verify this receipt",
+            version,
+            crate::storage::RECEIPT_SCHEMA_VERSION
+        ),
+    )];
+    checks.extend(checks_skipped_by_schema());
+    let mut verdict = ReceiptVerdict {
+        receipt,
+        verdict: "fail".to_string(),
+        checks,
+        signed_by: None,
+        identity: None,
+        interop: None,
+        warnings: Vec::new(),
+        trust_material: None,
+        execution: Some(unknown_execution()),
+        policy: None,
+    };
+    apply_policy(&mut verdict, policy);
+    verdict
+}
+
 /// Verify a receipt already held in memory (e.g. an archive entry).
 /// Same contract as [`verify_receipt_file`]; `label` names the receipt in
 /// the verdict.
@@ -411,38 +462,8 @@ pub fn verify_receipt_bytes(
     //    Checked on the raw YAML before the strict parse: a future-version
     //    receipt would otherwise fail with an opaque unknown-field error
     //    instead of telling the user to upgrade.
-    if let Some(v) = value.get("schema_version").and_then(|v| v.as_u64()) {
-        if v > crate::storage::RECEIPT_SCHEMA_VERSION as u64 {
-            checks.push(check(
-                "schema",
-                CheckStatus::Fail,
-                format!(
-                    "receipt schema_version {} is newer than the latest supported version ({}); upgrade attest to verify this receipt",
-                    v,
-                    crate::storage::RECEIPT_SCHEMA_VERSION
-                ),
-            ));
-            for name in ["consistency", "signature", "timestamp", "recompute"] {
-                checks.push(check(name, CheckStatus::Skipped, "schema check failed"));
-            }
-            let mut verdict = ReceiptVerdict {
-                receipt: display_path,
-                verdict: "fail".to_string(),
-                checks,
-                signed_by,
-                identity: None,
-                interop: None,
-                warnings,
-                trust_material: None,
-                execution: Some(ExecutionOutcome {
-                    outcome: "unknown".to_string(),
-                    failed_steps: 0,
-                }),
-                policy: None,
-            };
-            apply_policy(&mut verdict, &opts.policy);
-            return Ok(verdict);
-        }
+    if let Some(newer) = newer_schema_version(&value) {
+        return Ok(newer_schema_verdict(display_path, newer, &opts.policy));
     }
     let receipt: Option<Receipt> = match serde_yaml::from_value(value) {
         Ok(receipt) => {
@@ -486,9 +507,7 @@ pub fn verify_receipt_bytes(
             ));
         }
     } else {
-        for name in ["consistency", "signature", "timestamp", "recompute"] {
-            checks.push(check(name, CheckStatus::Skipped, "schema check failed"));
-        }
+        checks.extend(checks_skipped_by_schema());
     }
 
     let verdict = if checks.iter().any(|c| c.status == CheckStatus::Fail) {
@@ -506,10 +525,7 @@ pub fn verify_receipt_bytes(
     let execution = receipt
         .as_ref()
         .map(execution_outcome)
-        .unwrap_or(ExecutionOutcome {
-            outcome: "unknown".to_string(),
-            failed_steps: 0,
-        });
+        .unwrap_or_else(unknown_execution);
 
     let mut verdict = ReceiptVerdict {
         receipt: display_path,
@@ -943,14 +959,7 @@ fn key_trust_in_store(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyT
                 continue;
             }
             return Ok(match policy.entry(id) {
-                Some(entry) => match entry.status {
-                    crate::keys::KeyStatus::Trusted => KeyTrust::Trusted,
-                    crate::keys::KeyStatus::Revoked => match entry.revoked_at {
-                        Some(at) => KeyTrust::Revoked(at),
-                        // revoked without a date: treat as always revoked
-                        None => KeyTrust::Revoked(UtcTime::MIN),
-                    },
-                },
+                Some(entry) => entry_trust(entry),
                 // A `.pub` file says the key exists. Only a policy entry
                 // says anyone trusts it; a file dropped into the directory
                 // must not become a trusted signer.
@@ -958,29 +967,11 @@ fn key_trust_in_store(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyT
             });
         }
 
-        // Legacy loose files: raw 32-byte or hex-64 content, always trusted.
-        for entry in std::fs::read_dir(&store)? {
-            let path = entry?.path();
-            if !path.is_file()
-                || path.extension().map(|e| e == "pub").unwrap_or(false)
-                || path.file_name().map(|n| n == "trust.toml").unwrap_or(false)
-            {
-                continue;
-            }
-            let bytes = std::fs::read(&path)?;
-            let key_hex = if bytes.len() == 32 {
-                Some(hex::encode(&bytes))
-            } else {
-                String::from_utf8(bytes).ok().and_then(|text| {
-                    let text = text.trim().to_lowercase();
-                    (text.len() == 64 && is_lower_hex(&text)).then_some(text)
-                })
-            };
-            if key_hex.as_deref() == Some(public_key_hex) {
-                return Ok(KeyTrust::Trusted);
-            }
-        }
-        return Ok(KeyTrust::Unknown);
+        return Ok(if loose_file_holds_key(&store, public_key_hex)? {
+            KeyTrust::Trusted
+        } else {
+            KeyTrust::Unknown
+        });
     }
 
     // The workspace may come from whoever made the receipt: a key in it
@@ -989,11 +980,12 @@ fn key_trust_in_store(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyT
         anyhow::bail!("{} is not a directory", store.display());
     }
 
-    let local_key = opts
-        .workspace
-        .join(".attest")
-        .join("keys")
-        .join("public.key");
+    workspace_key_trust(&opts.workspace, public_key_hex)
+}
+
+/// Without a trust store, only the workspace's own signing key is trusted.
+fn workspace_key_trust(workspace: &Path, public_key_hex: &str) -> Result<KeyTrust> {
+    let local_key = workspace.join(".attest").join("keys").join("public.key");
     if local_key.is_file() {
         let bytes = std::fs::read(&local_key)?;
         if bytes.len() == 32 && hex::encode(&bytes) == public_key_hex {
@@ -1001,6 +993,43 @@ fn key_trust_in_store(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyT
         }
     }
     Ok(KeyTrust::Unknown)
+}
+
+/// What a policy entry says about its key.
+fn entry_trust(entry: &crate::keys::TrustEntry) -> KeyTrust {
+    match entry.status {
+        crate::keys::KeyStatus::Trusted => KeyTrust::Trusted,
+        // revoked without a date: treat as always revoked
+        crate::keys::KeyStatus::Revoked => {
+            KeyTrust::Revoked(entry.revoked_at.unwrap_or(UtcTime::MIN))
+        }
+    }
+}
+
+/// Legacy loose files: raw 32-byte or hex-64 content, always trusted.
+fn loose_file_holds_key(store: &Path, public_key_hex: &str) -> Result<bool> {
+    for entry in std::fs::read_dir(store)? {
+        let path = entry?.path();
+        if !path.is_file()
+            || path.extension().map(|e| e == "pub").unwrap_or(false)
+            || path.file_name().map(|n| n == "trust.toml").unwrap_or(false)
+        {
+            continue;
+        }
+        if loose_key_hex(std::fs::read(&path)?).as_deref() == Some(public_key_hex) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The key a loose file holds, in hex, if its content is one.
+fn loose_key_hex(bytes: Vec<u8>) -> Option<String> {
+    if bytes.len() == 32 {
+        return Some(hex::encode(&bytes));
+    }
+    let text = String::from_utf8(bytes).ok()?.trim().to_lowercase();
+    (text.len() == 64 && is_lower_hex(&text)).then_some(text)
 }
 
 /// Recompute every step's input hash from the workspace's pipeline
@@ -1098,50 +1127,41 @@ fn wrapped_recompute_check(receipt: &Receipt, workspace: &Path, command: &[Strin
     }
 }
 
-fn native_recompute_check(receipt: &Receipt, workspace: &Path) -> Check {
-    let pipeline_path = workspace.join("attest.yaml");
-    let content = match std::fs::read_to_string(&pipeline_path) {
-        Ok(content) => content,
-        Err(err) => {
-            return check(
-                "recompute",
-                CheckStatus::Fail,
-                format!("cannot read {}: {}", pipeline_path.display(), err),
-            )
-        }
-    };
-    let pipeline: crate::pipeline::Pipeline = match serde_yaml::from_str(&content) {
-        Ok(pipeline) => pipeline,
-        Err(err) => {
-            return check(
-                "recompute",
-                CheckStatus::Fail,
-                format!("cannot parse {}: {}", pipeline_path.display(), err),
-            )
-        }
-    };
+/// The pipeline the workspace declares, or why it cannot be read.
+fn workspace_pipeline(workspace: &Path) -> Result<crate::pipeline::Pipeline, String> {
+    let path = workspace.join("attest.yaml");
+    let content = std::fs::read_to_string(&path)
+        .map_err(|err| format!("cannot read {}: {}", path.display(), err))?;
+    serde_yaml::from_str(&content)
+        .map_err(|err| format!("cannot parse {}: {}", path.display(), err))
+}
 
-    let mut problems: Vec<String> = Vec::new();
-
-    // The pipeline as a whole, not only the steps the receipt happens to
-    // mention. Without this, adding a step or changing an env var left the
-    // old receipt accepted: every step it named still matched, and the ones
-    // it did not name were never looked for.
-    match serde_yaml::to_string(&pipeline) {
-        Ok(serialized) => {
-            let recomputed = blake3::hash(serialized.as_bytes()).to_hex().to_string();
-            if recomputed != receipt.pipeline_hash {
-                problems.push(format!(
-                    "pipeline hash mismatch (receipt {}, workspace {})",
-                    receipt.pipeline_hash, recomputed
-                ));
-            }
-        }
-        Err(err) => problems.push(format!("cannot re-serialize the workspace pipeline: {err}")),
+/// The pipeline as a whole, not only the steps the receipt happens to
+/// mention. Without this, adding a step or changing an env var left the
+/// old receipt accepted: every step it named still matched, and the ones
+/// it did not name were never looked for.
+fn pipeline_hash_problem(
+    pipeline: &crate::pipeline::Pipeline,
+    receipt: &Receipt,
+) -> Option<String> {
+    let serialized = match serde_yaml::to_string(pipeline) {
+        Ok(serialized) => serialized,
+        Err(err) => return Some(format!("cannot re-serialize the workspace pipeline: {err}")),
+    };
+    let recomputed = blake3::hash(serialized.as_bytes()).to_hex().to_string();
+    if recomputed != receipt.pipeline_hash {
+        return Some(format!(
+            "pipeline hash mismatch (receipt {}, workspace {})",
+            receipt.pipeline_hash, recomputed
+        ));
     }
+    None
+}
 
-    // A step present in the workspace but absent from the receipt means the
-    // receipt describes a smaller build than the one the pipeline defines.
+/// A step present in the workspace but absent from the receipt means the
+/// receipt describes a smaller build than the one the pipeline defines.
+fn unattested_steps(pipeline: &crate::pipeline::Pipeline, receipt: &Receipt) -> Vec<String> {
+    let mut problems = Vec::new();
     let attested: std::collections::BTreeSet<&str> =
         receipt.steps.iter().map(|s| s.name.as_str()).collect();
     for name in pipeline.steps.keys() {
@@ -1152,6 +1172,74 @@ fn native_recompute_check(receipt: &Receipt, workspace: &Path) -> Check {
             ));
         }
     }
+    problems
+}
+
+/// Capsule steps: recompute the capsule manifest hash from
+/// `.attest/capsules/` and compare with the receipt.
+fn capsule_problem(
+    workspace: &Path,
+    step: &crate::pipeline::Step,
+    recorded: &crate::storage::StepResult,
+) -> Option<String> {
+    let (name, recorded_hash) = match (&step.capsule, &recorded.capsule_hash) {
+        (Some(name), Some(hash)) => (name, hash),
+        (Some(name), None) => {
+            return Some(format!(
+                "step '{}' declares capsule '{}' but the receipt records no capsule_hash",
+                recorded.name, name
+            ))
+        }
+        (None, Some(_)) => {
+            return Some(format!(
+                "step '{}' records a capsule_hash but the workspace pipeline declares no capsule",
+                recorded.name
+            ))
+        }
+        (None, None) => return None,
+    };
+    let manifest = match crate::capsule::load(workspace, name) {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            return Some(format!(
+                "step '{}': capsule '{}': {}",
+                recorded.name, name, err
+            ))
+        }
+    };
+    let recomputed = manifest.capsule_hash.unwrap_or_default();
+    (recomputed != *recorded_hash).then(|| {
+        format!(
+            "step '{}': capsule hash mismatch (receipt {}, workspace {})",
+            recorded.name, recorded_hash, recomputed
+        )
+    })
+}
+
+fn input_problem(
+    workspace: &Path,
+    step: &crate::pipeline::Step,
+    recorded: &crate::storage::StepResult,
+) -> Option<String> {
+    match crate::hashing::hash_inputs(workspace, &recorded.name, &step.run, &step.inputs) {
+        Ok(recomputed) if recomputed == recorded.input_hash => None,
+        Ok(recomputed) => Some(format!(
+            "step '{}': input hash mismatch (receipt {}, workspace {})",
+            recorded.name, recorded.input_hash, recomputed
+        )),
+        Err(err) => Some(format!("step '{}': {}", recorded.name, err)),
+    }
+}
+
+fn native_recompute_check(receipt: &Receipt, workspace: &Path) -> Check {
+    let pipeline = match workspace_pipeline(workspace) {
+        Ok(pipeline) => pipeline,
+        Err(problem) => return check("recompute", CheckStatus::Fail, problem),
+    };
+
+    let mut problems: Vec<String> = Vec::new();
+    problems.extend(pipeline_hash_problem(&pipeline, receipt));
+    problems.extend(unattested_steps(&pipeline, receipt));
 
     for step_result in &receipt.steps {
         let step = match pipeline.steps.get(&step_result.name) {
@@ -1164,45 +1252,8 @@ fn native_recompute_check(receipt: &Receipt, workspace: &Path) -> Check {
                 continue;
             }
         };
-        // Capsule steps: recompute the capsule manifest hash
-        // from .attest/capsules/ and compare with the receipt.
-        match (&step.capsule, &step_result.capsule_hash) {
-            (Some(name), Some(recorded)) => match crate::capsule::load(workspace, name) {
-                Ok(manifest) => {
-                    let recomputed = manifest.capsule_hash.unwrap_or_default();
-                    if recomputed != *recorded {
-                        problems.push(format!(
-                            "step '{}': capsule hash mismatch (receipt {}, workspace {})",
-                            step_result.name, recorded, recomputed
-                        ));
-                    }
-                }
-                Err(err) => problems.push(format!(
-                    "step '{}': capsule '{}': {}",
-                    step_result.name, name, err
-                )),
-            },
-            (Some(name), None) => problems.push(format!(
-                "step '{}' declares capsule '{}' but the receipt records no capsule_hash",
-                step_result.name, name
-            )),
-            (None, Some(_)) => problems.push(format!(
-                "step '{}' records a capsule_hash but the workspace pipeline declares no capsule",
-                step_result.name
-            )),
-            (None, None) => {}
-        }
-        match crate::hashing::hash_inputs(workspace, &step_result.name, &step.run, &step.inputs) {
-            Ok(recomputed) => {
-                if recomputed != step_result.input_hash {
-                    problems.push(format!(
-                        "step '{}': input hash mismatch (receipt {}, workspace {})",
-                        step_result.name, step_result.input_hash, recomputed
-                    ));
-                }
-            }
-            Err(err) => problems.push(format!("step '{}': {}", step_result.name, err)),
-        }
+        problems.extend(capsule_problem(workspace, step, step_result));
+        problems.extend(input_problem(workspace, step, step_result));
 
         // Inputs alone say the build started from the right source. Outputs
         // are what someone actually ships, and checking one without the

@@ -163,6 +163,76 @@ pub fn read_archive(path: &Path) -> Result<Vec<ArchiveEntry>> {
     read_archive_bounded(path, &ArchiveLimits::default())
 }
 
+/// The path of an entry this reader accepts: a regular file, inside the
+/// archive, described by its header alone.
+fn entry_name<R: Read>(entry: &tar::Entry<'_, R>) -> Result<String> {
+    // Raw iteration exposes each physical header without reading or
+    // absorbing extension payloads. Refuse metadata records before any
+    // attacker-chosen body is allocated or parsed.
+    let kind = entry.header().entry_type();
+    if matches!(kind.as_byte(), b'L' | b'K' | b'x' | b'g') {
+        bail!(
+            "archive carries a tar extension record (type '{}'); an attest archive has none",
+            kind.as_byte() as char
+        );
+    }
+    if kind != tar::EntryType::Regular {
+        bail!(
+            "archive entry {} is not a regular file ({:?}); an attest archive holds only files",
+            entry
+                .path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            kind
+        );
+    }
+    let entry_path = entry
+        .path()
+        .context("archive entry has an unreadable path")?;
+    if entry_path.is_absolute()
+        || entry_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        bail!(
+            "archive entry {} escapes the archive; refusing it",
+            entry_path.display()
+        );
+    }
+    Ok(entry_path.to_string_lossy().into_owned())
+}
+
+/// An entry's content, held to the limit both as declared and as read.
+fn entry_bytes<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    path: &str,
+    limits: &ArchiveLimits,
+) -> Result<Vec<u8>> {
+    let declared = entry.header().size().unwrap_or(u64::MAX);
+    if declared > limits.entry {
+        bail!(ResourceLimit {
+            limit: "entry",
+            detail: format!(
+                "entry {} declares {} bytes; the limit is {}",
+                path, declared, limits.entry
+            ),
+        });
+    }
+    let mut bytes = Vec::new();
+    entry
+        .by_ref()
+        .take(limits.entry.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(surface_limit)?;
+    if bytes.len() as u64 > limits.entry {
+        bail!(ResourceLimit {
+            limit: "entry",
+            detail: format!("entry {} exceeds {} bytes", path, limits.entry),
+        });
+    }
+    Ok(bytes)
+}
+
 /// Read every file entry of a tar.zst archive, refusing it as soon as any
 /// limit is exceeded. Entries that are not regular files, that repeat a
 /// path, or whose path escapes the archive are refused as well: the
@@ -211,68 +281,14 @@ pub fn read_archive_bounded(path: &Path, limits: &ArchiveLimits) -> Result<Vec<A
         let mut entry = entry
             .map_err(surface_limit)
             .context("corrupt archive entry")?;
-        // Raw iteration exposes each physical header without reading or
-        // absorbing extension payloads. Refuse metadata records before any
-        // attacker-chosen body is allocated or parsed.
-        let kind = entry.header().entry_type();
-        if matches!(kind.as_byte(), b'L' | b'K' | b'x' | b'g') {
-            bail!(
-                "archive carries a tar extension record (type '{}'); an attest archive has none",
-                kind.as_byte() as char
-            );
-        }
-        if kind != tar::EntryType::Regular {
-            bail!(
-                "archive entry {} is not a regular file ({:?}); an attest archive holds only files",
-                entry
-                    .path()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default(),
-                kind
-            );
-        }
-        let entry_path = entry
-            .path()
-            .context("archive entry has an unreadable path")?;
-        if entry_path.is_absolute()
-            || entry_path
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
-            bail!(
-                "archive entry {} escapes the archive; refusing it",
-                entry_path.display()
-            );
-        }
-        let path = entry_path.to_string_lossy().into_owned();
+        let path = entry_name(&entry)?;
         if !seen.insert(path.clone()) {
             bail!(
                 "archive lists {} twice; refusing an archive that contradicts itself",
                 path
             );
         }
-        let declared = entry.header().size().unwrap_or(u64::MAX);
-        if declared > limits.entry {
-            bail!(ResourceLimit {
-                limit: "entry",
-                detail: format!(
-                    "entry {} declares {} bytes; the limit is {}",
-                    path, declared, limits.entry
-                ),
-            });
-        }
-        let mut bytes = Vec::new();
-        entry
-            .by_ref()
-            .take(limits.entry.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(surface_limit)?;
-        if bytes.len() as u64 > limits.entry {
-            bail!(ResourceLimit {
-                limit: "entry",
-                detail: format!("entry {} exceeds {} bytes", path, limits.entry),
-            });
-        }
+        let bytes = entry_bytes(&mut entry, &path, limits)?;
         entries.push(ArchiveEntry { path, bytes });
     }
     Ok(entries)
@@ -287,6 +303,67 @@ pub enum ExportOutcome {
     /// incomplete chain is a verification-meaningful condition, not an
     /// operational error.
     IncompleteChain { missing: Vec<String> },
+}
+
+/// events/ — the ledger events the receipt references, and the ids of those
+/// that could not be found.
+///
+/// Receipts live in `<workspace>/.attest/receipts/`, so the ledger is two
+/// levels up from the receipt file.
+fn referenced_events(
+    receipt_path: &Path,
+    receipt: &Receipt,
+) -> Result<(Vec<ArchiveEntry>, Vec<String>)> {
+    let events_dir = receipt_path
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(Path::new("."))
+        .join("causal_ledger")
+        .join("events");
+    let mut entries = Vec::new();
+    let mut missing = Vec::new();
+    for event_id in &receipt.causal_events {
+        // The id becomes a file name, and the receipt may not be ours.
+        anyhow::ensure!(
+            event_id.len() == 64
+                && event_id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "invalid causal event id {event_id:?}"
+        );
+        let candidate = events_dir.join(format!("{}.json", event_id));
+        if std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_file()) {
+            entries.push(ArchiveEntry {
+                path: format!("events/{}.json", event_id),
+                bytes: std::fs::read(&candidate)?,
+            });
+        } else {
+            missing.push(event_id.clone());
+        }
+    }
+    Ok((entries, missing))
+}
+
+/// pubkeys/ — convenience copy of every signer key.
+fn signer_key_entries(receipt: &Receipt, entries: &[ArchiveEntry]) -> Vec<ArchiveEntry> {
+    let chained = entries
+        .iter()
+        .filter_map(|entry| serde_yaml::from_slice::<Receipt>(&entry.bytes).ok())
+        .filter_map(|chain_receipt| chain_receipt.signer_public_key);
+    let signer_keys: HashSet<String> = receipt
+        .signer_public_key
+        .iter()
+        .cloned()
+        .chain(chained)
+        .collect();
+    signer_keys
+        .iter()
+        .filter_map(|key_hex| public_key_pem_from_hex(key_hex).ok())
+        .map(|(id, pem)| ArchiveEntry {
+            path: format!("pubkeys/{}.pub", id),
+            bytes: pem.into_bytes(),
+        })
+        .collect()
 }
 
 /// Export a receipt as a self-contained archive.
@@ -309,66 +386,12 @@ pub fn export_archive(
     let receipt: Receipt = serde_yaml::from_slice(&receipt_bytes)
         .with_context(|| format!("{} is not a valid receipt", receipt_path.display()))?;
 
-    let mut entries: Vec<ArchiveEntry> = Vec::new();
-    let mut partial = false;
-
-    // events/ — the ledger events the receipt references.
-    //
-    // Receipts live in `<workspace>/.attest/receipts/`, so the ledger is two
-    // levels up from the receipt file.
-    let events_dir = receipt_path
-        .parent()
-        .and_then(Path::parent)
-        .unwrap_or(Path::new("."))
-        .join("causal_ledger")
-        .join("events");
-    let mut missing: Vec<String> = Vec::new();
-    for event_id in &receipt.causal_events {
-        // The id becomes a file name, and the receipt may not be ours.
-        anyhow::ensure!(
-            event_id.len() == 64
-                && event_id
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-            "invalid causal event id {event_id:?}"
-        );
-        let candidate = events_dir.join(format!("{}.json", event_id));
-        if std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_file()) {
-            entries.push(ArchiveEntry {
-                path: format!("events/{}.json", event_id),
-                bytes: std::fs::read(&candidate)?,
-            });
-        } else {
-            missing.push(event_id.clone());
-        }
+    let (mut entries, missing) = referenced_events(receipt_path, &receipt)?;
+    let partial = !missing.is_empty();
+    if partial && !allow_partial {
+        return Ok(ExportOutcome::IncompleteChain { missing });
     }
-    if !missing.is_empty() {
-        if !allow_partial {
-            return Ok(ExportOutcome::IncompleteChain { missing });
-        }
-        partial = true;
-    }
-
-    // pubkeys/ — convenience copy of every signer key.
-    let mut signer_keys: HashSet<String> = HashSet::new();
-    if let Some(key) = &receipt.signer_public_key {
-        signer_keys.insert(key.clone());
-    }
-    for entry in &entries {
-        if let Ok(chain_receipt) = serde_yaml::from_slice::<Receipt>(&entry.bytes) {
-            if let Some(key) = &chain_receipt.signer_public_key {
-                signer_keys.insert(key.clone());
-            }
-        }
-    }
-    for key_hex in &signer_keys {
-        if let Ok((id, pem)) = public_key_pem_from_hex(key_hex) {
-            entries.push(ArchiveEntry {
-                path: format!("pubkeys/{}.pub", id),
-                bytes: pem.into_bytes(),
-            });
-        }
-    }
+    entries.extend(signer_key_entries(&receipt, &entries));
 
     let manifest = ArchiveManifest {
         format: ARCHIVE_FORMAT.to_string(),

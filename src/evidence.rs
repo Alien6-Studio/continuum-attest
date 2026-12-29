@@ -362,6 +362,90 @@ pub fn verify_with_policy(
     )
 }
 
+/// What the recipient requires, plus the minimum acceptance contract of a
+/// release handoff.
+fn handoff_requirements(
+    policy: &Policy,
+    identity_policy: Option<&crate::identity::IdentityPolicy>,
+) -> Vec<Requirement> {
+    let mut required = policy.required.clone();
+    for requirement in [
+        Requirement::Signature,
+        Requirement::Success,
+        Requirement::Artifacts,
+    ] {
+        if !required.contains(&requirement) {
+            required.push(requirement);
+        }
+    }
+    if identity_policy.is_some() && !required.contains(&Requirement::Identity) {
+        required.push(Requirement::Identity);
+    }
+    required
+}
+
+/// Hold every artifact to its signed digest, and the archive to exactly the
+/// files its receipt and format account for.
+fn check_contents(
+    manifest: &Manifest,
+    receipt_bytes: &[u8],
+    files: &BTreeMap<&str, &[u8]>,
+    artifact_root: Option<&Path>,
+) -> Result<()> {
+    let receipt: Receipt = serde_yaml::from_slice(receipt_bytes)?;
+    inventory(&receipt)?;
+    let mut expected: BTreeSet<String> = ["manifest.json", "receipt.yaml"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    if manifest.format == EVIDENCE_PUBLICATION_FORMAT {
+        ensure!(
+            files.contains_key("publication.json"),
+            "v3 evidence is missing publication.json"
+        );
+        expected.insert("publication.json".into());
+        if files.contains_key("log-consistency.json") {
+            expected.insert("log-consistency.json".into());
+        }
+    }
+    if files.contains_key("identity.sigstore.json") {
+        expected.insert("identity.sigstore.json".into());
+    }
+    expected.extend(proofs::paths(&receipt)?);
+    for artifact in artifacts(&receipt)? {
+        let path = format!("artifacts/{}", artifact.path);
+        let bytes = files
+            .get(path.as_str())
+            .with_context(|| format!("missing artifact {}", artifact.path))?;
+        check_digest(artifact, bytes)?;
+        if let Some(root) = artifact_root {
+            check_digest(artifact, &artifact_bytes(root, artifact)?)?;
+        }
+        expected.insert(path);
+    }
+    ensure!(
+        files.keys().all(|path| expected.contains(*path)),
+        "archive contains unaccounted files"
+    );
+    Ok(())
+}
+
+/// Authenticate the archived workflow identity against the recipient's policy.
+fn archived_identity(
+    files: &BTreeMap<&str, &[u8]>,
+    receipt_bytes: &[u8],
+    policy: &crate::identity::IdentityPolicy,
+) -> Result<crate::identity::IdentityVerification> {
+    let bundle = files
+        .get("identity.sigstore.json")
+        .context("required workflow identity evidence is missing")?;
+    ensure!(
+        bundle.len() as u64 <= crate::identity::MAX_IDENTITY_BYTES,
+        "identity bundle exceeds size limit"
+    );
+    crate::identity::verify_identity_snapshot(receipt_bytes, bundle, policy)
+}
+
 pub fn verify_with_policy_and_log(
     archive: &Path,
     trust_store: &Path,
@@ -392,20 +476,6 @@ pub fn verify_with_policy_and_log(
         receipt_bytes.len() as u64 <= crate::verify::MAX_RECEIPT_BYTES,
         "receipt exceeds size limit"
     );
-    let mut required = policy.required.clone();
-    // These are the minimum acceptance contract of a release handoff.
-    for requirement in [
-        Requirement::Signature,
-        Requirement::Success,
-        Requirement::Artifacts,
-    ] {
-        if !required.contains(&requirement) {
-            required.push(requirement);
-        }
-    }
-    if identity_policy.is_some() && !required.contains(&Requirement::Identity) {
-        required.push(Requirement::Identity);
-    }
     let options = VerifyOptions {
         check_signatures: true,
         recompute: false,
@@ -413,51 +483,16 @@ pub fn verify_with_policy_and_log(
         trust_store: Some(trust_store.to_path_buf()),
         trust_receipt_timestamp: false,
         now: None,
-        policy: Policy { required },
+        policy: Policy {
+            required: handoff_requirements(policy, identity_policy),
+        },
     };
     let mut verdict = crate::verify::verify_receipt_bytes(
         receipt_bytes,
         &archive.display().to_string(),
         &options,
     )?;
-    let checked = (|| -> Result<()> {
-        let receipt: Receipt = serde_yaml::from_slice(receipt_bytes)?;
-        inventory(&receipt)?;
-        let mut expected: BTreeSet<String> = ["manifest.json", "receipt.yaml"]
-            .into_iter()
-            .map(String::from)
-            .collect();
-        if manifest.format == EVIDENCE_PUBLICATION_FORMAT {
-            ensure!(
-                files.contains_key("publication.json"),
-                "v3 evidence is missing publication.json"
-            );
-            expected.insert("publication.json".into());
-            if files.contains_key("log-consistency.json") {
-                expected.insert("log-consistency.json".into());
-            }
-        }
-        if files.contains_key("identity.sigstore.json") {
-            expected.insert("identity.sigstore.json".into());
-        }
-        expected.extend(proofs::paths(&receipt)?);
-        for artifact in artifacts(&receipt)? {
-            let path = format!("artifacts/{}", artifact.path);
-            let bytes = files
-                .get(path.as_str())
-                .with_context(|| format!("missing artifact {}", artifact.path))?;
-            check_digest(artifact, bytes)?;
-            if let Some(root) = artifact_root {
-                check_digest(artifact, &artifact_bytes(root, artifact)?)?;
-            }
-            expected.insert(path);
-        }
-        ensure!(
-            files.keys().all(|path| expected.contains(*path)),
-            "archive contains unaccounted files"
-        );
-        Ok(())
-    })();
+    let checked = check_contents(&manifest, receipt_bytes, &files, artifact_root);
     verdict.checks.push(match checked {
         Ok(()) => Check {
             name: "artifacts".into(),
@@ -483,21 +518,7 @@ pub fn verify_with_policy_and_log(
         },
     });
     if let Some(policy) = identity_policy {
-        let checked = (|| -> Result<crate::identity::IdentityVerification> {
-            let bundle = files
-                .get("identity.sigstore.json")
-                .context("required workflow identity evidence is missing")?;
-            ensure!(
-                bundle.len() as u64 <= crate::identity::MAX_IDENTITY_BYTES,
-                "identity bundle exceeds size limit"
-            );
-            let temp = tempfile::tempdir()?;
-            let receipt_path = temp.path().join("receipt.yaml");
-            let bundle_path = temp.path().join("identity.sigstore.json");
-            std::fs::write(&receipt_path, receipt_bytes)?;
-            std::fs::write(&bundle_path, bundle)?;
-            crate::identity::verify_receipt_identity(&receipt_path, &bundle_path, policy)
-        })();
+        let checked = archived_identity(&files, receipt_bytes, policy);
         verdict.checks.push(match checked {
             Ok(verified) => {
                 if let Some(identity) = &mut verdict.identity {

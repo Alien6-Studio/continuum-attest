@@ -612,6 +612,144 @@ pub fn bundled_revocation(trust_dir: &Path, public_key_hex: &str) -> Result<Opti
         .min())
 }
 
+/// Decide whether a bundle may enter the store, given the last one accepted
+/// from the same issuer. Returns the authority it was handed over from, if
+/// that is what vouches for it.
+///
+/// A first bundle from an unknown issuer is accepted on one of two
+/// grounds only: the recipient named that issuer, or an authority the
+/// recipient already accepted named it as successor, in a bundle that
+/// also vouched for its key, and that this store has not revoked since.
+/// Anything else is a stranger.
+fn admit_bundle(
+    trust_dir: &Path,
+    bundle: &TrustBundle,
+    previous: Option<&TrustBundle>,
+    expected_issuer: Option<&str>,
+    is_revoked: impl Fn(&Issuer) -> Result<bool>,
+) -> Result<Option<(String, u64)>> {
+    let issuer = &bundle.issuer.key_id;
+    match previous {
+        None if expected_issuer.is_none() => {
+            let mut predecessor = None;
+            for accepted in accepted_bundles(trust_dir)? {
+                let names_issuer = accepted.successor.as_ref().is_some_and(|s| {
+                    s.key_id == *issuer && s.public_key == bundle.issuer.public_key
+                });
+                if names_issuer && !is_revoked(&accepted.issuer)? {
+                    predecessor = Some(accepted);
+                    break;
+                }
+            }
+            match predecessor {
+                Some(predecessor) => {
+                    return Ok(Some((
+                        predecessor.issuer.key_id.clone(),
+                        predecessor.sequence,
+                    )));
+                }
+                None => bail!(
+                    "first bundle from issuer {}: name the issuer you expect with --issuer <KEY_ID>, \
+                     obtained from the producer through a channel other than this file",
+                    issuer
+                ),
+            }
+        }
+        None => {}
+        Some(previous) if bundle.sequence < previous.sequence => bail!(
+            "bundle sequence {} is older than the one already accepted from {} (sequence {}); \
+             a bundle cannot go backwards",
+            bundle.sequence,
+            issuer,
+            previous.sequence
+        ),
+        Some(previous)
+            if bundle.sequence == previous.sequence && bundle.signature != previous.signature =>
+        {
+            bail!(
+                "a different bundle with sequence {} was already accepted from {}; \
+                 two bundles cannot share a sequence",
+                bundle.sequence,
+                issuer
+            )
+        }
+        Some(_) => {}
+    }
+    Ok(None)
+}
+
+/// Write a bundled key's public half, unless the store already has it.
+fn write_public_key(trust_dir: &Path, key: &BundledKey) -> Result<()> {
+    let public_path = trust_dir.join(format!("{}.pub", key.id));
+    if public_path.exists() {
+        return Ok(());
+    }
+    let bytes = hex::decode(&key.public_key).context("public key hex")?;
+    let array: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("public key length"))?;
+    let verifying_key = VerifyingKey::from_bytes(&array).context("public key")?;
+    let pem = ed25519_dalek::pkcs8::EncodePublicKey::to_public_key_pem(
+        &verifying_key,
+        ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF,
+    )
+    .context("cannot encode public key as PEM")?;
+    std::fs::write(&public_path, pem.as_bytes())
+        .with_context(|| format!("cannot write {}", public_path.display()))
+}
+
+/// Merge one bundled key into the policy. A local revocation always stands.
+fn merge_key(policy: &mut TrustPolicy, key: &BundledKey, report: &mut ImportReport) {
+    match policy.keys.iter_mut().find(|k| k.id == key.id) {
+        None => {
+            policy.keys.push(crate::keys::TrustEntry {
+                id: key.id.clone(),
+                name: key.name.clone(),
+                status: key.status,
+                revoked_at: key.revoked_at,
+            });
+            report
+                .added
+                .push((key.id.clone(), key.name.clone(), key.status));
+        }
+        Some(entry) => match (entry.status, key.status) {
+            (KeyStatus::Trusted, KeyStatus::Revoked) => {
+                entry.status = KeyStatus::Revoked;
+                entry.revoked_at = key.revoked_at;
+                report.revoked.push((
+                    key.id.clone(),
+                    entry.name.clone(),
+                    key.revoked_at.unwrap_or(UtcTime::MIN),
+                ));
+            }
+            (KeyStatus::Revoked, KeyStatus::Trusted) => {
+                report
+                    .kept_revoked
+                    .push((key.id.clone(), entry.name.clone()));
+            }
+            // Both revoked: the earlier date wins. An issuer who learns
+            // a key was compromised before the date first recorded
+            // moves the revocation back, and every signature between
+            // the two dates has to fall with it; a later date never
+            // reopens a window. No local date means always revoked,
+            // which is stricter than every dated bundle revocation.
+            (KeyStatus::Revoked, KeyStatus::Revoked)
+                if key
+                    .revoked_at
+                    .is_some_and(|at| entry.revoked_at.is_some_and(|known| at < known)) =>
+            {
+                entry.revoked_at = key.revoked_at;
+                report.revocation_moved_earlier.push((
+                    key.id.clone(),
+                    entry.name.clone(),
+                    key.revoked_at.unwrap_or(UtcTime::MIN),
+                ));
+            }
+            _ => report.unchanged += 1,
+        },
+    }
+}
+
 /// Import a bundle into the workspace's trust store, or refresh from a
 /// newer one. Never reaches the network: the file is what it is given.
 ///
@@ -665,54 +803,13 @@ pub fn import(
         }
     }
     let previous = accepted_bundle(&trust_dir, &issuer)?;
-    // A first bundle from an unknown issuer is accepted on one of two
-    // grounds only: the recipient named that issuer, or an authority the
-    // recipient already accepted named it as successor, in a bundle that
-    // also vouched for its key. Anything else is a stranger.
-    let mut handover_from = None;
-    match &previous {
-        None if expected_issuer.is_none() => {
-            let mut predecessor = None;
-            for accepted in accepted_bundles(&trust_dir)? {
-                let names_issuer = accepted.successor.as_ref().is_some_and(|s| {
-                    s.key_id == issuer && s.public_key == bundle.issuer.public_key
-                });
-                if names_issuer && !is_revoked(&accepted.issuer)? {
-                    predecessor = Some(accepted);
-                    break;
-                }
-            }
-            match predecessor {
-                Some(predecessor) => {
-                    handover_from = Some((predecessor.issuer.key_id.clone(), predecessor.sequence));
-                }
-                None => bail!(
-                    "first bundle from issuer {}: name the issuer you expect with --issuer <KEY_ID>, \
-                     obtained from the producer through a channel other than this file",
-                    issuer
-                ),
-            }
-        }
-        None => {}
-        Some(previous) if bundle.sequence < previous.sequence => bail!(
-            "bundle sequence {} is older than the one already accepted from {} (sequence {}); \
-             a bundle cannot go backwards",
-            bundle.sequence,
-            issuer,
-            previous.sequence
-        ),
-        Some(previous)
-            if bundle.sequence == previous.sequence && bundle.signature != previous.signature =>
-        {
-            bail!(
-                "a different bundle with sequence {} was already accepted from {}; \
-                 two bundles cannot share a sequence",
-                bundle.sequence,
-                issuer
-            )
-        }
-        Some(_) => {}
-    }
+    let handover_from = admit_bundle(
+        &trust_dir,
+        &bundle,
+        previous.as_ref(),
+        expected_issuer,
+        is_revoked,
+    )?;
 
     let mut report = ImportReport {
         issuer: issuer.clone(),
@@ -733,74 +830,12 @@ pub fn import(
     // Public key files first: the policy is checked against them on load.
     std::fs::create_dir_all(&trust_dir)?;
     for key in &bundle.keys {
-        let public_path = trust_dir.join(format!("{}.pub", key.id));
-        if public_path.exists() {
-            continue;
-        }
-        let bytes = hex::decode(&key.public_key).context("public key hex")?;
-        let array: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("public key length"))?;
-        let verifying_key = VerifyingKey::from_bytes(&array).context("public key")?;
-        let pem = ed25519_dalek::pkcs8::EncodePublicKey::to_public_key_pem(
-            &verifying_key,
-            ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF,
-        )
-        .context("cannot encode public key as PEM")?;
-        std::fs::write(&public_path, pem.as_bytes())
-            .with_context(|| format!("cannot write {}", public_path.display()))?;
+        write_public_key(&trust_dir, key)?;
     }
 
     let mut policy = TrustPolicy::load(&trust_dir)?;
     for key in &bundle.keys {
-        match policy.keys.iter_mut().find(|k| k.id == key.id) {
-            None => {
-                policy.keys.push(crate::keys::TrustEntry {
-                    id: key.id.clone(),
-                    name: key.name.clone(),
-                    status: key.status,
-                    revoked_at: key.revoked_at,
-                });
-                report
-                    .added
-                    .push((key.id.clone(), key.name.clone(), key.status));
-            }
-            Some(entry) => match (entry.status, key.status) {
-                (KeyStatus::Trusted, KeyStatus::Revoked) => {
-                    entry.status = KeyStatus::Revoked;
-                    entry.revoked_at = key.revoked_at;
-                    report.revoked.push((
-                        key.id.clone(),
-                        entry.name.clone(),
-                        key.revoked_at.unwrap_or(UtcTime::MIN),
-                    ));
-                }
-                (KeyStatus::Revoked, KeyStatus::Trusted) => {
-                    report
-                        .kept_revoked
-                        .push((key.id.clone(), entry.name.clone()));
-                }
-                // Both revoked: the earlier date wins. An issuer who learns
-                // a key was compromised before the date first recorded
-                // moves the revocation back, and every signature between
-                // the two dates has to fall with it; a later date never
-                // reopens a window. No local date means always revoked,
-                // which is stricter than every dated bundle revocation.
-                (KeyStatus::Revoked, KeyStatus::Revoked)
-                    if key
-                        .revoked_at
-                        .is_some_and(|at| entry.revoked_at.is_some_and(|known| at < known)) =>
-                {
-                    entry.revoked_at = key.revoked_at;
-                    report.revocation_moved_earlier.push((
-                        key.id.clone(),
-                        entry.name.clone(),
-                        key.revoked_at.unwrap_or(UtcTime::MIN),
-                    ));
-                }
-                _ => report.unchanged += 1,
-            },
-        }
+        merge_key(&mut policy, key, &mut report);
     }
     policy.save(&trust_dir)?;
 

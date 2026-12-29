@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// File system utilities
 pub mod fs_utils {
-    use super::*;
+    use super::{anyhow, fs, Path, PathBuf, Result};
 
     /// Ensure a directory exists, creating it if necessary
     pub fn ensure_dir_exists<P: AsRef<Path>>(path: P) -> Result<()> {
@@ -104,7 +104,7 @@ pub mod string_utils {
 
 /// Time utilities
 pub mod time_utils {
-    use super::*;
+    use super::{Duration, SystemTime, UNIX_EPOCH};
 
     /// Get current Unix timestamp in seconds
     pub fn current_timestamp() -> u64 {
@@ -147,7 +147,7 @@ pub mod time_utils {
 
 /// Hash utilities
 pub mod hash_utils {
-    use super::*;
+    use super::{fs, Path, Result};
     use blake3::Hasher;
 
     /// Generate Blake3 hash of a string
@@ -183,7 +183,7 @@ pub mod hash_utils {
 
 /// Environment utilities
 pub mod env_utils {
-    use super::*;
+    use super::HashMap;
 
     /// Get environment variable with default value
     pub fn get_env_or_default(key: &str, default: &str) -> String {
@@ -309,7 +309,7 @@ pub mod validation {
 
 /// Error utilities
 pub mod error_utils {
-    use super::*;
+    use super::anyhow;
 
     /// Convert any error to a string representation
     pub fn error_to_string<E: std::fmt::Display>(error: E) -> String {

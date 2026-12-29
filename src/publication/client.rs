@@ -551,3 +551,229 @@ pub async fn fetch_comparison(
         .await
         .context("checkpoint comparison deadline expired")?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    /// A well-formed log description whose addresses resolve to nothing.
+    fn log_config() -> LogConfig {
+        let origin = "log.invalid/test";
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let mut material = vec![1u8];
+        material.extend_from_slice(key.verifying_key().as_bytes());
+        let mut hashed = format!("{origin}\n").into_bytes();
+        hashed.extend_from_slice(&material);
+        let digest = ring::digest::digest(&ring::digest::SHA256, &hashed);
+        LogConfig {
+            format: "attest-log/v1".into(),
+            origin: origin.into(),
+            verifier_key: format!(
+                "{origin}+{}+{}",
+                hex::encode(&digest.as_ref()[..4]),
+                STANDARD.encode(&material)
+            ),
+            read_url: Some("https://log.invalid/read".into()),
+            submit_url: Some("https://log.invalid/add".into()),
+            tls_ca: None,
+        }
+    }
+
+    fn record() -> PublicationRecord {
+        let config = log_config();
+        let root = "a".repeat(64);
+        let opening_nonce = "b".repeat(64);
+        PublicationRecord {
+            format: RECORD_FORMAT.into(),
+            entry: hex::encode(entry_for_root(&root, &opening_nonce).unwrap()),
+            causal_root: root,
+            opening_nonce,
+            log_id: config.log_id().unwrap(),
+            submit_url: config.submit_url.unwrap(),
+            created_at: UtcTime::now(),
+            submissions: vec![],
+            outcome: PublicationState::Unconfirmed {
+                reason: UnconfirmedReason::Prepared,
+            },
+        }
+    }
+
+    #[track_caller]
+    fn refused<T>(result: Result<T>, expected: &str) {
+        let Err(error) = result else {
+            panic!("accepted, although it should say {expected:?}");
+        };
+        let text = format!("{error:#}");
+        assert!(text.contains(expected), "{text}");
+    }
+
+    #[test]
+    fn a_transport_fault_becomes_the_recorded_reason() {
+        for (fault, expected) in [
+            (TransportFault::Unavailable, "RequestFailed"),
+            (TransportFault::Rejected(403), "ServiceRefused"),
+            (TransportFault::Oversize, "InvalidProof"),
+            (TransportFault::Budget, "InvalidProof"),
+        ] {
+            assert_eq!(format!("{:?}", reason(&fault.into())), expected);
+        }
+        assert_eq!(
+            format!("{:?}", reason(&anyhow::anyhow!("bad proof"))),
+            "InvalidProof"
+        );
+    }
+
+    #[test]
+    fn a_deadline_is_positive_and_bounded() {
+        assert!(validate_timeout(Duration::from_secs(1)).is_ok());
+        assert!(validate_timeout(Duration::from_secs(120)).is_ok());
+        assert!(validate_timeout(Duration::ZERO).is_err());
+        assert!(validate_timeout(Duration::from_secs(121)).is_err());
+    }
+
+    #[test]
+    fn log_addresses_are_plain_https() {
+        assert!(endpoint("https://log.invalid/path").is_ok());
+        for url in [
+            "http://log.invalid/",
+            "https://user@log.invalid/",
+            "https://user:word@log.invalid/",
+            "https://log.invalid/?q=1",
+            "https://log.invalid/#part",
+        ] {
+            refused(endpoint(url), "log URLs require HTTPS");
+        }
+        refused(endpoint("log"), "invalid log URL");
+        let long = format!("https://log.invalid/{}", "a".repeat(4096));
+        refused(endpoint(&long), "log URL is too long");
+    }
+
+    #[test]
+    fn a_client_needs_the_addresses_it_will_use() {
+        assert!(HttpLog::new(&log_config(), true).is_ok());
+
+        let mut config = log_config();
+        config.submit_url = None;
+        assert!(HttpLog::new(&config, false).is_ok());
+        refused(
+            HttpLog::new(&config, true),
+            "log submission URL is required",
+        );
+        config.read_url = None;
+        refused(HttpLog::new(&config, false), "log read URL is required");
+    }
+
+    #[test]
+    fn an_unusable_certificate_authority_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ca.pem");
+        let mut config = log_config();
+        config.tls_ca = Some(path.clone());
+        assert!(HttpLog::new(&config, true).is_err());
+        std::fs::write(
+            &path,
+            "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        assert!(HttpLog::new(&config, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn requests_are_budgeted_and_tiles_stay_under_their_prefix() {
+        let log = HttpLog::new(&log_config(), true).unwrap();
+        for path in ["checkpoint", "tile/../secret"] {
+            refused(log.tile(path).await, "invalid hash tile resource");
+        }
+        for _ in 0..MAX_REQUESTS {
+            log.budget().unwrap();
+        }
+        refused(log.budget(), "log request budget exhausted");
+        refused(log.tile("tile/0/000").await, "log request budget exhausted");
+        refused(log.submit(b"entry").await, "log request budget exhausted");
+    }
+
+    #[test]
+    fn one_publisher_holds_a_record_at_a_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("record.json");
+        let store = RecordStore::acquire(&output).unwrap();
+        refused(
+            RecordStore::acquire(&output),
+            "cannot acquire publication record lock",
+        );
+        drop(store);
+        assert!(!directory.path().join("record.json.lock").exists());
+        assert!(RecordStore::acquire(&output).is_ok());
+        refused(
+            RecordStore::acquire(&directory.path().join("absent/record.json")),
+            "publication output directory does not exist",
+        );
+    }
+
+    #[test]
+    fn a_record_survives_its_round_trip_and_is_never_clobbered() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("record.json");
+        let store = RecordStore::acquire(&output).unwrap();
+        assert!(store.load().unwrap().is_none());
+
+        let mut record = record();
+        store.save(&record, true).unwrap();
+        assert_eq!(store.load().unwrap().unwrap().entry, record.entry);
+        assert!(store.save(&record, true).is_err(), "the first save is new");
+
+        record.submissions.push(Submission {
+            started_at: UtcTime::now(),
+            returned_index: Some(3),
+        });
+        store.save(&record, false).unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(loaded.submissions[0].returned_index, Some(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_record_is_a_private_regular_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("record.json");
+        let store = RecordStore::acquire(&output).unwrap();
+        store.save(&record(), true).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&output), 0o600);
+
+        std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o644)).unwrap();
+        refused(store.load(), "must be private to its owner");
+
+        let target = directory.path().join("elsewhere.json");
+        std::fs::rename(&output, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &output).unwrap();
+        refused(store.load(), "not a regular file");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_published_without_a_verified_receipt() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("record.json");
+        let receipt = directory.path().join("receipt.yaml");
+        let publication = |timeout| {
+            let (receipt, output) = (receipt.clone(), output.clone());
+            async move { publish(&receipt, &receipt, &log_config(), &output, timeout).await }
+        };
+        refused(publication(Duration::ZERO).await, "publication deadline");
+        assert!(publication(Duration::from_secs(1)).await.is_err());
+        std::fs::write(&receipt, "not: [a receipt").unwrap();
+        assert!(publication(Duration::from_secs(1)).await.is_err());
+        assert!(!output.exists());
+    }
+
+    #[tokio::test]
+    async fn only_authenticated_checkpoints_are_compared() {
+        let compare = |timeout| async move {
+            fetch_comparison("forged", "forged", &log_config(), timeout).await
+        };
+        refused(compare(Duration::ZERO).await, "publication deadline");
+        assert!(compare(Duration::from_secs(1)).await.is_err());
+    }
+}
