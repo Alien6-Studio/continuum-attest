@@ -169,6 +169,7 @@ def start_proxy(control, backend_port):
     proxy.base = f"https://127.0.0.1:{proxy.server_port}"
     proxy.captures, proxy.forbidden_reads, proxy.intent_failures = [], [], []
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(control / "server.pem", control / SERVER_KEY)
     proxy.socket = context.wrap_socket(proxy.socket, server_side=True)
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
