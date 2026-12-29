@@ -385,79 +385,20 @@ pub fn export_receipt_file(receipt_path: &Path, options: &ExportOptions) -> Resu
 
     // Never export a receipt whose own signature is broken.
     let receipt_signed = receipt.signature.is_some() && receipt.signer_public_key.is_some();
-    if let (Some(signature), Some(public_key)) = (&receipt.signature, &receipt.signer_public_key) {
-        let signing_bytes = receipt_signing_bytes(&receipt)?;
-        match crate::crypto::sign::verify_with_public_key(
-            public_key,
-            signing_bytes.as_bytes(),
-            signature,
-        ) {
-            Ok(true) => {}
-            Ok(false) => {
-                return Ok(ExportOutcome::InvalidReceiptSignature(
-                    "receipt signature does not verify against signer_public_key".to_string(),
-                ))
-            }
-            Err(err) => {
-                return Ok(ExportOutcome::InvalidReceiptSignature(format!(
-                    "malformed receipt signature material: {}",
-                    err
-                )))
-            }
-        }
-    } else if !options.allow_unsigned {
+    if let Some(problem) = receipt_signature_problem(&receipt)? {
+        return Ok(ExportOutcome::InvalidReceiptSignature(problem));
+    }
+    if !receipt_signed && !options.allow_unsigned {
         return Ok(ExportOutcome::UnsignedReceipt);
     }
 
     let mut warnings: Vec<String> = Vec::new();
     if artifact_binding(&receipt) != "unavailable" {
-        crate::evidence::inventory(&receipt)?;
-        for artifact in &receipt
-            .provenance
-            .as_ref()
-            .context("missing artifact inventory")?
-            .artifacts
-        {
-            let bytes = crate::evidence::artifact_bytes(&options.workspace, artifact)?;
-            ensure!(
-                blake3::hash(&bytes).to_hex().as_str() == artifact.digest,
-                "artifact {} differs from the original receipt",
-                artifact.path
-            );
-        }
+        check_exported_artifacts(&receipt, &options.workspace)?;
     } else {
         warnings.push("original receipt has no signed file inventory; artifact binding is unavailable and subject is empty".into());
     }
-    ensure!(
-        options.identity_bundle.is_some() == options.identity_policy.is_some(),
-        "workflow export requires both --identity-bundle and --identity-policy"
-    );
-    let (workflow, workflow_bundle) = match (&options.identity_bundle, &options.identity_policy) {
-        (Some(path), Some(policy)) => {
-            let bytes = crate::verify::read_bounded(
-                path,
-                crate::identity::MAX_IDENTITY_BYTES,
-                "workflow identity",
-            )?;
-            // Verify the exact snapshots that will be transported, not paths
-            // the exporting process or another process could replace later.
-            let scratch = tempfile::tempdir()?;
-            let original_path = scratch.path().join("receipt.yaml");
-            let bundle_path = scratch.path().join("identity.json");
-            std::fs::write(&original_path, &content)?;
-            std::fs::write(&bundle_path, &bytes)?;
-            let verified =
-                crate::identity::verify_receipt_identity(&original_path, &bundle_path, policy)?;
-            (
-                Some(verified),
-                Some(EmbeddedBlob::new(
-                    &bytes,
-                    "application/vnd.dev.sigstore.bundle.v0.3+json",
-                )),
-            )
-        }
-        _ => (None, None),
-    };
+    let (workflow, workflow_bundle) = exported_workflow(&content, options)?;
     let trust_dir = options
         .trust_store
         .clone()
@@ -500,64 +441,32 @@ pub fn export_receipt_file(receipt_path: &Path, options: &ExportOptions) -> Resu
 
     // An unsigned receipt exports as an unsigned envelope: an envelope
     // signature would claim an authenticity the receipt never had.
-    let signing_key = if receipt_signed {
-        // Pick the envelope signing key: an explicit --key, else the key
-        // that signed the receipt (if its private half is local), else the
-        // single local signing key.
-        let store = crate::keys::KeyStore::new(&options.workspace);
-        let requested = match (&options.key, &receipt.signer_public_key) {
-            (Some(id), _) => Some(id.clone()),
-            (None, Some(public_key)) => {
-                let id = crate::keys::key_id_from_hex(public_key)?;
-                store
-                    .keys_dir()
-                    .join(format!("{}.key", id))
-                    .is_file()
-                    .then_some(id)
+    let signatures = if receipt_signed {
+        match envelope_signing_key(&receipt, options)? {
+            Some(signing_key) => {
+                vec![sign_envelope(
+                    &signing_key,
+                    &payload,
+                    &receipt,
+                    &mut warnings,
+                )]
             }
-            (None, None) => None,
-        };
-        store.select_signing_key(requested.as_deref())?
-    } else {
-        warnings.push("receipt is unsigned; DSSE envelope carries no signatures".to_string());
-        None
-    };
-
-    let signatures = match signing_key {
-        Some(signing_key) => {
-            let verifying_key = signing_key.verifying_key();
-            let keyid = crate::keys::key_id(&verifying_key);
-            if let Some(receipt_key) = &receipt.signer_public_key {
-                if hex::encode(verifying_key.to_bytes()) != *receipt_key {
-                    warnings.push(format!(
-                        "DSSE envelope signed by local key {} but the receipt was signed by key {}",
-                        keyid,
-                        crate::keys::key_id_from_hex(receipt_key)
-                            .unwrap_or_else(|_| receipt_key.clone())
-                    ));
-                }
-            }
-            use ed25519_dalek::Signer;
-            let signature = signing_key.sign(&pae(DSSE_PAYLOAD_TYPE, payload.as_bytes()));
-            vec![EnvelopeSignature {
-                keyid,
-                sig: base64::engine::general_purpose::STANDARD.encode(signature.to_bytes()),
-            }]
-        }
-        None if !receipt_signed || options.allow_unsigned => {
-            if receipt_signed {
+            None if options.allow_unsigned => {
                 warnings
                     .push("no local signing key; DSSE envelope carries no signatures".to_string());
+                Vec::new()
             }
-            Vec::new()
+            None => {
+                return Ok(ExportOutcome::NoSigningKey(
+                    "no local private key to sign the DSSE envelope (generate one with \
+                     'attest keys generate' or pass --allow-unsigned)"
+                        .to_string(),
+                ))
+            }
         }
-        None => {
-            return Ok(ExportOutcome::NoSigningKey(
-                "no local private key to sign the DSSE envelope (generate one with \
-                 'attest keys generate' or pass --allow-unsigned)"
-                    .to_string(),
-            ))
-        }
+    } else {
+        warnings.push("receipt is unsigned; DSSE envelope carries no signatures".to_string());
+        Vec::new()
     };
 
     let envelope = Envelope {
@@ -572,6 +481,140 @@ pub fn export_receipt_file(receipt_path: &Path, options: &ExportOptions) -> Resu
         "exported envelope exceeds the supported statement size limit"
     );
     Ok(ExportOutcome::Written { json, warnings })
+}
+
+/// Why the receipt's own signature does not hold, or `None` when it does or
+/// when the receipt carries none.
+fn receipt_signature_problem(receipt: &Receipt) -> Result<Option<String>> {
+    let (Some(signature), Some(public_key)) = (&receipt.signature, &receipt.signer_public_key)
+    else {
+        return Ok(None);
+    };
+    let signing_bytes = receipt_signing_bytes(receipt)?;
+    Ok(
+        match crate::crypto::sign::verify_with_public_key(
+            public_key,
+            signing_bytes.as_bytes(),
+            signature,
+        ) {
+            Ok(true) => None,
+            Ok(false) => {
+                Some("receipt signature does not verify against signer_public_key".to_string())
+            }
+            Err(err) => Some(format!("malformed receipt signature material: {}", err)),
+        },
+    )
+}
+
+/// The files in the workspace must still be the ones the receipt records.
+fn check_exported_artifacts(receipt: &Receipt, workspace: &Path) -> Result<()> {
+    crate::evidence::inventory(receipt)?;
+    for artifact in &receipt
+        .provenance
+        .as_ref()
+        .context("missing artifact inventory")?
+        .artifacts
+    {
+        let bytes = crate::evidence::artifact_bytes(workspace, artifact)?;
+        ensure!(
+            blake3::hash(&bytes).to_hex().as_str() == artifact.digest,
+            "artifact {} differs from the original receipt",
+            artifact.path
+        );
+    }
+    Ok(())
+}
+
+/// The workflow identity to transport, verified, with the bundle proving it.
+fn exported_workflow(
+    receipt_bytes: &[u8],
+    options: &ExportOptions,
+) -> Result<(
+    Option<crate::identity::IdentityVerification>,
+    Option<EmbeddedBlob>,
+)> {
+    ensure!(
+        options.identity_bundle.is_some() == options.identity_policy.is_some(),
+        "workflow export requires both --identity-bundle and --identity-policy"
+    );
+    let (Some(path), Some(policy)) = (&options.identity_bundle, &options.identity_policy) else {
+        return Ok((None, None));
+    };
+    let bytes = crate::verify::read_bounded(
+        path,
+        crate::identity::MAX_IDENTITY_BYTES,
+        "workflow identity",
+    )?;
+    let verified = crate::identity::verify_identity_snapshot(receipt_bytes, &bytes, policy)?;
+    Ok((
+        Some(verified),
+        Some(EmbeddedBlob::new(
+            &bytes,
+            "application/vnd.dev.sigstore.bundle.v0.3+json",
+        )),
+    ))
+}
+
+/// Pick the envelope signing key: an explicit --key, else the key that signed
+/// the receipt (if its private half is local), else the single local signing
+/// key.
+fn envelope_signing_key(
+    receipt: &Receipt,
+    options: &ExportOptions,
+) -> Result<Option<ed25519_dalek::SigningKey>> {
+    let store = crate::keys::KeyStore::new(&options.workspace);
+    let requested = match (&options.key, &receipt.signer_public_key) {
+        (Some(id), _) => Some(id.clone()),
+        (None, Some(public_key)) => {
+            let id = crate::keys::key_id_from_hex(public_key)?;
+            store
+                .keys_dir()
+                .join(format!("{}.key", id))
+                .is_file()
+                .then_some(id)
+        }
+        (None, None) => None,
+    };
+    store.select_signing_key(requested.as_deref())
+}
+
+/// Sign the envelope, warning when its key is not the one behind the receipt.
+fn sign_envelope(
+    signing_key: &ed25519_dalek::SigningKey,
+    payload: &str,
+    receipt: &Receipt,
+    warnings: &mut Vec<String>,
+) -> EnvelopeSignature {
+    use ed25519_dalek::Signer;
+
+    let verifying_key = signing_key.verifying_key();
+    let keyid = crate::keys::key_id(&verifying_key);
+    if let Some(receipt_key) = &receipt.signer_public_key {
+        if hex::encode(verifying_key.to_bytes()) != *receipt_key {
+            warnings.push(format!(
+                "DSSE envelope signed by local key {} but the receipt was signed by key {}",
+                keyid,
+                crate::keys::key_id_from_hex(receipt_key).unwrap_or_else(|_| receipt_key.clone())
+            ));
+        }
+    }
+    let signature = signing_key.sign(&pae(DSSE_PAYLOAD_TYPE, payload.as_bytes()));
+    EnvelopeSignature {
+        keyid,
+        sig: base64::engine::general_purpose::STANDARD.encode(signature.to_bytes()),
+    }
+}
+
+/// Whether a trust-store file is public material worth carrying along.
+fn is_public_trust_file(directory: &str, name: &str) -> bool {
+    match directory {
+        "" => name == "trust.toml" || name.ends_with(".pub"),
+        "tsa" => [".crt", ".pem", ".der"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix)),
+        "bundles" => name.ends_with(".json"),
+        _ => false,
+    }
 }
 
 fn public_trust_snapshot(root: &Path) -> Result<BTreeMap<String, EmbeddedBlob>> {
@@ -589,15 +632,7 @@ fn public_trust_snapshot(root: &Path) -> Result<BTreeMap<String, EmbeddedBlob>> 
         for entry in std::fs::read_dir(&path)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let selected = match directory {
-                "" => name == "trust.toml" || name.ends_with(".pub"),
-                "tsa" => [".crt", ".pem", ".der"]
-                    .iter()
-                    .any(|suffix| name.ends_with(suffix)),
-                "bundles" => name.ends_with(".json"),
-                _ => false,
-            };
-            if !selected {
+            if !is_public_trust_file(directory, &name) {
                 continue;
             }
             ensure!(
@@ -796,16 +831,34 @@ pub fn import_statement_file(path: &Path, options: &ImportOptions) -> Result<Rec
     Ok(verdict)
 }
 
-fn verify_original_projection(
-    statement: &Statement,
-    options: &ImportOptions,
-    verdict: &mut ReceiptVerdict,
-) -> Result<bool> {
-    let evidence = statement
-        .predicate
-        .attest
-        .as_ref()
-        .context("v2 projection is missing original evidence")?;
+/// Check that the evidence is complete and says what its receipt says.
+fn check_original_evidence(evidence: &OriginalEvidence, receipt: &Receipt) -> Result<()> {
+    ensure!(
+        evidence.original_signer == receipt.signer_public_key,
+        "original signer identity differs from the original receipt"
+    );
+    ensure!(
+        evidence.artifact_binding == artifact_binding(receipt),
+        "artifact binding claim differs from the original receipt"
+    );
+    ensure!(
+        evidence.workflow.is_some() == evidence.workflow_bundle.is_some(),
+        "workflow claims require their original cryptographic evidence"
+    );
+    // Check all transported material's content references, but never install it
+    // into the recipient's trust store or use it as verification authority.
+    ensure!(
+        evidence.trust_material.len() <= 257,
+        "too many transported trust files"
+    );
+    for blob in evidence.trust_material.values() {
+        blob.bytes(crate::identity::MAX_IDENTITY_BYTES)?;
+    }
+    Ok(())
+}
+
+/// Check the evidence's own description before its receipt is parsed.
+fn check_evidence_format(evidence: &OriginalEvidence) -> Result<()> {
     ensure!(
         evidence.format == EVIDENCE_FORMAT,
         "unsupported original evidence format"
@@ -822,29 +875,98 @@ fn verify_original_projection(
         !evidence.producer.name.is_empty() && !evidence.producer.version.is_empty(),
         "missing evidence producer tool identity"
     );
+    Ok(())
+}
+
+/// Authenticate the transported workflow identity against the recipient's
+/// policy, and hold the projected one to it.
+fn authenticate_projected_identity(
+    evidence: &OriginalEvidence,
+    receipt_bytes: &[u8],
+    policy: &crate::identity::IdentityPolicy,
+) -> Result<crate::identity::IdentityVerification> {
+    let bundle = evidence
+        .workflow_bundle
+        .as_ref()
+        .context("required workflow identity evidence is missing")?;
+    let bytes = bundle.bytes(crate::identity::MAX_IDENTITY_BYTES)?;
+    let authenticated = crate::identity::verify_identity_snapshot(receipt_bytes, &bytes, policy)?;
+    ensure!(
+        serde_json::to_value(&authenticated)? == serde_json::to_value(&evidence.workflow)?,
+        "projected workflow identity differs from the authenticated certificate"
+    );
+    Ok(authenticated)
+}
+
+/// Record the identity check and return the identity that passed it.
+fn projected_identity(
+    evidence: &OriginalEvidence,
+    receipt_bytes: &[u8],
+    options: &ImportOptions,
+    verdict: &mut ReceiptVerdict,
+) -> Option<crate::identity::IdentityVerification> {
+    let Some(policy) = &options.identity_policy else {
+        verdict.checks.push(check(
+            "identity",
+            CheckStatus::Skipped,
+            "no recipient identity policy; projected builder workflow is not approved",
+        ));
+        return None;
+    };
+    match authenticate_projected_identity(evidence, receipt_bytes, policy) {
+        Ok(identity) => {
+            verdict.checks.push(check(
+                "identity",
+                CheckStatus::Pass,
+                "original receipt workflow matches independent recipient policy",
+            ));
+            Some(identity)
+        }
+        Err(error) => {
+            verdict
+                .checks
+                .push(check("identity", CheckStatus::Fail, format!("{error:#}")));
+            None
+        }
+    }
+}
+
+/// The delivered files must be the ones the original receipt records.
+fn check_delivered_artifacts(receipt: &Receipt, root: &Path) -> Result<()> {
+    ensure!(
+        artifact_binding(receipt) != "unavailable",
+        "original receipt has no signed file inventory"
+    );
+    for artifact in &receipt
+        .provenance
+        .as_ref()
+        .context("missing artifact inventory")?
+        .artifacts
+    {
+        let bytes = crate::evidence::artifact_bytes(root, artifact)?;
+        ensure!(
+            blake3::hash(&bytes).to_hex().as_str() == artifact.digest,
+            "delivered artifact {} differs from original receipt",
+            artifact.path
+        );
+    }
+    Ok(())
+}
+
+fn verify_original_projection(
+    statement: &Statement,
+    options: &ImportOptions,
+    verdict: &mut ReceiptVerdict,
+) -> Result<bool> {
+    let evidence = statement
+        .predicate
+        .attest
+        .as_ref()
+        .context("v2 projection is missing original evidence")?;
+    check_evidence_format(evidence)?;
     let receipt_bytes = evidence.receipt.bytes(crate::verify::MAX_RECEIPT_BYTES)?;
     let receipt: Receipt = serde_yaml::from_slice(&receipt_bytes)?;
-    ensure!(
-        evidence.original_signer == receipt.signer_public_key,
-        "original signer identity differs from the original receipt"
-    );
-    ensure!(
-        evidence.artifact_binding == artifact_binding(&receipt),
-        "artifact binding claim differs from the original receipt"
-    );
-    ensure!(
-        evidence.workflow.is_some() == evidence.workflow_bundle.is_some(),
-        "workflow claims require their original cryptographic evidence"
-    );
-    // Check all transported material's content references, but never install it
-    // into the recipient's trust store or use it as verification authority.
-    ensure!(
-        evidence.trust_material.len() <= 257,
-        "too many transported trust files"
-    );
-    for blob in evidence.trust_material.values() {
-        blob.bytes(crate::identity::MAX_IDENTITY_BYTES)?;
-    }
+    check_original_evidence(evidence, &receipt)?;
     let expected = project_receipt(&receipt, evidence.clone())?;
     ensure!(
         serde_json::to_value(statement)? == serde_json::to_value(expected)?,
@@ -890,49 +1012,7 @@ fn verify_original_projection(
             judged_by: trust.judged_by.clone(),
         });
     }
-    let mut verified = None;
-    if let Some(policy) = &options.identity_policy {
-        let result = (|| -> Result<crate::identity::IdentityVerification> {
-            let bundle = evidence
-                .workflow_bundle
-                .as_ref()
-                .context("required workflow identity evidence is missing")?;
-            let bytes = bundle.bytes(crate::identity::MAX_IDENTITY_BYTES)?;
-            let scratch = tempfile::tempdir()?;
-            let receipt_path = scratch.path().join("receipt.yaml");
-            let bundle_path = scratch.path().join("bundle.json");
-            std::fs::write(&receipt_path, &receipt_bytes)?;
-            std::fs::write(&bundle_path, bytes)?;
-            let authenticated =
-                crate::identity::verify_receipt_identity(&receipt_path, &bundle_path, policy)?;
-            ensure!(
-                serde_json::to_value(&authenticated)? == serde_json::to_value(&evidence.workflow)?,
-                "projected workflow identity differs from the authenticated certificate"
-            );
-            Ok(authenticated)
-        })();
-        match result {
-            Ok(identity) => {
-                verified = Some(identity);
-                verdict.checks.push(check(
-                    "identity",
-                    CheckStatus::Pass,
-                    "original receipt workflow matches independent recipient policy",
-                ));
-            }
-            Err(error) => {
-                verdict
-                    .checks
-                    .push(check("identity", CheckStatus::Fail, format!("{error:#}")))
-            }
-        }
-    } else {
-        verdict.checks.push(check(
-            "identity",
-            CheckStatus::Skipped,
-            "no recipient identity policy; projected builder workflow is not approved",
-        ));
-    }
+    let verified = projected_identity(evidence, &receipt_bytes, options, verdict);
     verdict.identity = Some(crate::identity::IdentityOutcome {
         required: options.identity_policy.clone(),
         principals: crate::identity::IdentityPrincipals {
@@ -942,42 +1022,21 @@ fn verify_original_projection(
         },
         verified,
     });
-    if let Some(root) = &options.artifact_root {
-        let result = (|| -> Result<()> {
-            ensure!(
-                artifact_binding(&receipt) != "unavailable",
-                "original receipt has no signed file inventory"
-            );
-            for artifact in &receipt
-                .provenance
-                .as_ref()
-                .context("missing artifact inventory")?
-                .artifacts
-            {
-                let bytes = crate::evidence::artifact_bytes(root, artifact)?;
-                ensure!(
-                    blake3::hash(&bytes).to_hex().as_str() == artifact.digest,
-                    "delivered artifact {} differs from original receipt",
-                    artifact.path
-                );
-            }
-            Ok(())
-        })();
-        verdict.checks.push(match result {
+    verdict.checks.push(match &options.artifact_root {
+        Some(root) => match check_delivered_artifacts(&receipt, root) {
             Ok(()) => check(
                 "artifacts",
                 CheckStatus::Pass,
                 "delivered bytes match the original signed file inventory",
             ),
             Err(error) => check("artifacts", CheckStatus::Fail, format!("{error:#}")),
-        });
-    } else {
-        verdict.checks.push(check(
+        },
+        None => check(
             "artifacts",
             CheckStatus::Skipped,
             "artifact bytes were not provided; use --artifact-root and --require artifacts",
-        ));
-    }
+        ),
+    });
     if let Some(outcome) = &mut verdict.interop {
         outcome.original_signer = original_signer;
         outcome.original_receipt_sha256 = Some(evidence.receipt.sha256.clone());
@@ -1024,6 +1083,19 @@ fn is_lower_hex64(s: &str) -> bool {
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
+/// What the legacy projection additionally requires of a statement.
+fn legacy_problems(statement: &Statement) -> Vec<String> {
+    let mut problems = Vec::new();
+    let builder = &statement.predicate.run_details.builder.id;
+    if !builder.starts_with("https://alien6.com/attest@v") {
+        problems.push(format!("builder.id '{}' is not an ATTEST builder", builder));
+    }
+    if statement.subject.is_empty() {
+        problems.push("statement has an empty subject".to_string());
+    }
+    problems
+}
+
 fn consistency_check(statement: &Statement) -> Check {
     let mut problems: Vec<String> = Vec::new();
     let predicate = &statement.predicate;
@@ -1062,20 +1134,8 @@ fn consistency_check(statement: &Statement) -> Check {
             problems.push(format!("{} is not an RFC 3339 timestamp", name));
         }
     }
-    if predicate.build_definition.build_type == LEGACY_BUILD_TYPE
-        && !predicate
-            .run_details
-            .builder
-            .id
-            .starts_with("https://alien6.com/attest@v")
-    {
-        problems.push(format!(
-            "builder.id '{}' is not an ATTEST builder",
-            predicate.run_details.builder.id
-        ));
-    }
-    if statement.subject.is_empty() && predicate.build_definition.build_type == LEGACY_BUILD_TYPE {
-        problems.push("statement has an empty subject".to_string());
+    if predicate.build_definition.build_type == LEGACY_BUILD_TYPE {
+        problems.extend(legacy_problems(statement));
     }
 
     if problems.is_empty() {

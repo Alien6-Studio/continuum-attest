@@ -1032,6 +1032,23 @@ impl<'a> Certificate<'a> {
         let _algorithm = spki.sequence()?;
         let public_key = spki.bit_string()?;
 
+        let allows_timestamping = Self::extensions_allow_timestamping(&mut fields)?;
+
+        Ok(Self {
+            tbs,
+            issuer,
+            subject,
+            public_key,
+            signature,
+            signature_algorithm,
+            not_before,
+            not_after,
+            allows_timestamping,
+        })
+    }
+
+    /// Read the extended key usage out of what follows the public key.
+    fn extensions_allow_timestamping(fields: &mut Der<'_>) -> Result<bool, TimestampError> {
         // What remains of a tbsCertificate is issuerUniqueID [1],
         // subjectUniqueID [2] and extensions [3], each optional. Step over
         // anything that is not [3].
@@ -1045,14 +1062,7 @@ impl<'a> Certificate<'a> {
             let mut extensions = Der::new(explicit).sequence()?;
             while let Ok(mut extension) = extensions.sequence() {
                 let id = extension.oid()?;
-                // `critical` is a DEFAULT FALSE BOOLEAN, so it may be absent.
-                let mut critical = false;
-                if extension.peek() == Some(TAG_BOOLEAN) {
-                    critical = extension
-                        .take(TAG_BOOLEAN)?
-                        .first()
-                        .is_some_and(|b| *b != 0);
-                }
+                let critical = Self::extension_critical(&mut extension)?;
                 let value = extension.octet_string()?;
                 if id != OID_EXT_KEY_USAGE {
                     continue;
@@ -1077,18 +1087,18 @@ impl<'a> Certificate<'a> {
             }
             break;
         }
+        Ok(allows_timestamping)
+    }
 
-        Ok(Self {
-            tbs,
-            issuer,
-            subject,
-            public_key,
-            signature,
-            signature_algorithm,
-            not_before,
-            not_after,
-            allows_timestamping,
-        })
+    /// `critical` is a DEFAULT FALSE BOOLEAN, so it may be absent.
+    fn extension_critical(extension: &mut Der<'_>) -> Result<bool, TimestampError> {
+        if extension.peek() != Some(TAG_BOOLEAN) {
+            return Ok(false);
+        }
+        Ok(extension
+            .take(TAG_BOOLEAN)?
+            .first()
+            .is_some_and(|b| *b != 0))
     }
 }
 

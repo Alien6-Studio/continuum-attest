@@ -411,9 +411,45 @@ fn two(b: &[u8], at: usize) -> Option<u8> {
     }
 }
 
-fn parse(b: &[u8]) -> Result<UtcTime, ParseError> {
-    const BAD: ParseError = ParseError("not RFC 3339 date-time with an offset");
+const BAD: ParseError = ParseError("not RFC 3339 date-time with an offset");
 
+/// The optional fraction of a second at `b[pos]`, in nanoseconds, and the
+/// position after it.
+fn parse_fraction(b: &[u8], pos: usize) -> Result<(u32, usize), ParseError> {
+    if b.get(pos) != Some(&b'.') {
+        return Ok((0, pos));
+    }
+    let start = pos + 1;
+    let digits = b[start..].iter().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return Err(BAD);
+    }
+    // Digits past the ninth are dropped, not rounded.
+    let nanos = (0..9).fold(0, |nanos, i| {
+        let digit = if i < digits { b[start + i] - b'0' } else { 0 };
+        nanos * 10 + u32::from(digit)
+    });
+    Ok((nanos, start + digits))
+}
+
+/// `Z`, `z`, or `+HH:MM` / `-HH:MM` at `b[pos]`, and nothing after it, as
+/// seconds east of UTC.
+fn parse_offset(b: &[u8], pos: usize) -> Result<i64, ParseError> {
+    match b.get(pos) {
+        Some(b'Z' | b'z') if pos + 1 == b.len() => Ok(0),
+        Some(&sign @ (b'+' | b'-')) if pos + 6 == b.len() && b[pos + 3] == b':' => {
+            let (oh, om) = (two(b, pos + 1).ok_or(BAD)?, two(b, pos + 4).ok_or(BAD)?);
+            if oh > 23 || om > 59 {
+                return Err(ParseError("offset out of range"));
+            }
+            let secs = i64::from(oh) * 3600 + i64::from(om) * 60;
+            Ok(if sign == b'+' { secs } else { -secs })
+        }
+        _ => Err(BAD),
+    }
+}
+
+fn parse(b: &[u8]) -> Result<UtcTime, ParseError> {
     // YYYY-MM-DDTHH:MM:SS
     if b.len() < 20
         || b[4] != b'-'
@@ -438,44 +474,8 @@ fn parse(b: &[u8]) -> Result<UtcTime, ParseError> {
         return Err(ParseError("leap seconds are not representable"));
     }
 
-    let mut pos = 19;
-    let mut nanos: u32 = 0;
-    if b[pos] == b'.' {
-        pos += 1;
-        let start = pos;
-        while pos < b.len() && b[pos].is_ascii_digit() {
-            // Digits past the ninth are dropped, not rounded.
-            if pos - start < 9 {
-                nanos = nanos * 10 + u32::from(b[pos] - b'0');
-            }
-            pos += 1;
-        }
-        let digits = pos - start;
-        if digits == 0 {
-            return Err(BAD);
-        }
-        for _ in digits.min(9)..9 {
-            nanos *= 10;
-        }
-    }
-
-    // `Z`, `z`, or `+HH:MM` / `-HH:MM`, and nothing after it.
-    let offset_secs: i64 = match b.get(pos) {
-        Some(b'Z' | b'z') if pos + 1 == b.len() => 0,
-        Some(&sign @ (b'+' | b'-')) if pos + 6 == b.len() && b[pos + 3] == b':' => {
-            let (oh, om) = (two(b, pos + 1).ok_or(BAD)?, two(b, pos + 4).ok_or(BAD)?);
-            if oh > 23 || om > 59 {
-                return Err(ParseError("offset out of range"));
-            }
-            let secs = i64::from(oh) * 3600 + i64::from(om) * 60;
-            if sign == b'+' {
-                secs
-            } else {
-                -secs
-            }
-        }
-        _ => return Err(BAD),
-    };
+    let (nanos, pos) = parse_fraction(b, 19)?;
+    let offset_secs = parse_offset(b, pos)?;
 
     let date = Date::from_calendar_date(
         year,

@@ -305,11 +305,11 @@ new = s.replace(old, "        None if false => {")'
 
 mutate "a required revision with no evidence is a failure" src/crypto/supply_chain.rs \
   image_verify_cli a_required_revision_with_no_evidence_fails \
-  'old = """                Ok(None) => CheckResult::fail(
-                    "revision","""
+  'old = """        Ok(None) => CheckResult::fail(
+            "revision","""
 assert s.count(old) == 1, "revision no-evidence arm moved"
-new = s.replace(old, """                Ok(None) => CheckResult::skipped(
-                    "revision",""")'
+new = s.replace(old, """        Ok(None) => CheckResult::skipped(
+            "revision",""")'
 
 mutate "process isolation does not claim a network control" src/sandbox/mod.rs \
   security_invariants forging_isolation_by_claiming_a_network_control_process_isolation_lacks_is_refused \
@@ -334,9 +334,9 @@ new = s.replace(old, """        let start_time = Instant::now();
 
 mutate "declared inputs are unwritable while the step runs" src/executor/mod.rs \
   security_invariants forging_a_declared_input_from_inside_the_step_is_refused \
-  'old = "let guard = InputGuard::hold(&workspace, &step.inputs)?;"
+  'old = "let guard = InputGuard::hold(workspace, &step.inputs)?;"
 assert s.count(old) == 1, "input guard moved"
-new = s.replace(old, "let guard = InputGuard::hold(&workspace, &[])?;")'
+new = s.replace(old, "let guard = InputGuard::hold(workspace, &[])?;")'
 
 mutate "a symlink's target must be declared" src/hashing.rs \
   security_invariants forging_an_input_through_a_symlink_to_an_undeclared_file_is_refused \

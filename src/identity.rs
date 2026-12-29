@@ -183,6 +183,21 @@ pub fn verify_receipt_identity(
     verify_with_cosign(&cosign_binary()?, receipt_path, bundle_path, policy)
 }
 
+/// Verify evidence already in memory: the verifier reads exactly these bytes,
+/// not a path another process could replace in between.
+pub(crate) fn verify_identity_snapshot(
+    receipt_bytes: &[u8],
+    bundle_bytes: &[u8],
+    policy: &IdentityPolicy,
+) -> Result<IdentityVerification> {
+    let scratch = tempfile::tempdir()?;
+    let receipt_path = scratch.path().join("receipt.yaml");
+    let bundle_path = scratch.path().join("identity.sigstore.json");
+    std::fs::write(&receipt_path, receipt_bytes)?;
+    std::fs::write(&bundle_path, bundle_bytes)?;
+    verify_receipt_identity(&receipt_path, &bundle_path, policy)
+}
+
 fn verify_with_cosign(
     cosign: &Path,
     receipt_path: &Path,

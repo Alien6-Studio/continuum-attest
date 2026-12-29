@@ -504,34 +504,35 @@ impl CausalLedger {
         Ok(())
     }
 
-    /// Topologically sort events by causal dependencies
-    fn topological_sort_events(&self, event_ids: &[String]) -> Result<Vec<String>> {
-        let mut in_degree: HashMap<String, usize> = HashMap::new();
+    /// The events each event leads to, and how many of its parents each one
+    /// has, counting only the given events.
+    fn causal_graph(
+        &self,
+        event_ids: &[String],
+    ) -> (HashMap<String, Vec<String>>, HashMap<String, usize>) {
         let mut graph: HashMap<String, Vec<String>> = HashMap::new();
-
-        // Build graph and calculate in-degrees
+        let mut in_degree: HashMap<String, usize> = HashMap::new();
         for event_id in event_ids {
-            in_degree.insert(event_id.clone(), 0);
             graph.insert(event_id.clone(), Vec::new());
+            in_degree.insert(event_id.clone(), 0);
         }
 
         for event_id in event_ids {
-            if let Some(parents) = self.dependency_graph.get(event_id) {
-                for parent in parents {
-                    if event_ids.contains(parent) {
-                        graph
-                            .get_mut(parent)
-                            .expect(
-                                "`parent` was inserted into `graph` above since it is in event_ids",
-                            )
-                            .push(event_id.clone());
-                        *in_degree
-                            .get_mut(event_id)
-                            .expect("`event_id` was inserted into `in_degree` above") += 1;
-                    }
+            let parents = self.dependency_graph.get(event_id).into_iter().flatten();
+            for parent in parents {
+                // A parent outside the given events constrains nothing here.
+                if let Some(children) = graph.get_mut(parent) {
+                    children.push(event_id.clone());
+                    *in_degree.entry(event_id.clone()).or_insert(0) += 1;
                 }
             }
         }
+        (graph, in_degree)
+    }
+
+    /// Topologically sort events by causal dependencies
+    fn topological_sort_events(&self, event_ids: &[String]) -> Result<Vec<String>> {
+        let (graph, mut in_degree) = self.causal_graph(event_ids);
 
         // Kahn's algorithm for topological sorting
         let mut queue: Vec<String> = in_degree
@@ -545,15 +546,13 @@ impl CausalLedger {
         while let Some(current) = queue.pop() {
             result.push(current.clone());
 
-            if let Some(neighbors) = graph.get(&current) {
-                for neighbor in neighbors {
-                    let degree = in_degree
-                        .get_mut(neighbor)
-                        .expect("`neighbor` is always present in `in_degree`, built from the same event_ids");
-                    *degree -= 1;
-                    if *degree == 0 {
-                        queue.push(neighbor.clone());
-                    }
+            for neighbor in graph.get(&current).into_iter().flatten() {
+                let degree = in_degree.get_mut(neighbor).expect(
+                    "`neighbor` is always present in `in_degree`, built from the same event_ids",
+                );
+                *degree -= 1;
+                if *degree == 0 {
+                    queue.push(neighbor.clone());
                 }
             }
         }
@@ -775,16 +774,16 @@ impl CausalLedger {
                 }
             }
 
-            if let Some(current_event) = self.events_index.get(&current_event_id) {
-                for dep in &current_event.causal_parents {
-                    if !visited.contains(dep) {
-                        visited.insert(dep.clone());
-                        queue.push_back(dep.clone());
+            let Some(current_event) = self.events_index.get(&current_event_id) else {
+                continue;
+            };
+            for dep in &current_event.causal_parents {
+                if visited.insert(dep.clone()) {
+                    queue.push_back(dep.clone());
 
-                        let mut new_path = paths[&current_event_id].clone();
-                        new_path.push(dep.clone());
-                        paths.insert(dep.clone(), new_path);
-                    }
+                    let mut new_path = paths[&current_event_id].clone();
+                    new_path.push(dep.clone());
+                    paths.insert(dep.clone(), new_path);
                 }
             }
         }

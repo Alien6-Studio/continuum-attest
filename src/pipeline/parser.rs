@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use super::dag::ExecutionDAG;
-use super::exports::*;
+use super::exports::{ExportFormat, ExportOptions, MultiFormatExporter};
 use super::step::Step;
 
 /// attest.yaml schema version understood by this binary. Bump only on a

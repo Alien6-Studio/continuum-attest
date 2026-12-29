@@ -125,6 +125,71 @@ pub fn run_wrap_with_report(
     result
 }
 
+/// Record the command in the local causal ledger and bind the receipt to it.
+///
+/// Wrap receipts need the same local causal evidence as pipeline receipts.
+/// These ledger operations use filesystem I/O only, including when the
+/// synchronous API is called from the CLI's existing Tokio runtime.
+fn record_causal_event(receipt: &mut Receipt, options: &WrapOptions) -> Result<()> {
+    let mut ledger =
+        crate::storage::causal_ledger::CausalLedger::new(&options.workspace.join(".attest"))?;
+    ledger.init_local()?;
+    let environment_hash = blake3::hash(
+        format!(
+            "{}:{}:wrapped",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+        .as_bytes(),
+    )
+    .to_hex()
+    .to_string();
+    let step = &receipt.steps[0];
+    let event = ledger.record_event_local(
+        &options.name,
+        vec![],
+        &step.input_hash,
+        &step.output_hash,
+        step.exit_code,
+        &receipt.pipeline_hash,
+        &environment_hash,
+        Default::default(),
+    )?;
+    receipt.causal_events = vec![event.event_id.clone()];
+    receipt.causal_chain_hash = Some(crate::storage::causal_ledger::CausalLedger::chain_hash(&[
+        event,
+    ]));
+    Ok(())
+}
+
+/// Sign the receipt, and timestamp that signature, as the options ask.
+fn sign_and_timestamp(receipt: Receipt, options: &WrapOptions) -> Result<Receipt> {
+    if !options.sign {
+        anyhow::ensure!(
+            options.tsa.is_none(),
+            "--timestamp requires --sign; there is no signature to timestamp"
+        );
+        return Ok(receipt);
+    }
+    let mut storage = Storage::new(&options.workspace)?;
+    let store = crate::keys::KeyStore::new(&options.workspace);
+    match store.select_signing_key(options.key.as_deref())? {
+        Some(signing_key) => storage.set_keypair(
+            crate::crypto::sign::AttestKeypair::from_signing_key(signing_key),
+        ),
+        // No managed key: fall back to the legacy auto-generated raw
+        // keypair under .attest/keys/ (same behavior as `attest run`).
+        None => storage.load_keypair(true)?,
+    }
+    let receipt = storage.sign_receipt(&receipt)?;
+    let Some(url) = &options.tsa else {
+        return Ok(receipt);
+    };
+    let receipt = storage.timestamp_receipt(&receipt, url)?;
+    tracing::info!("Signature timestamped by {}", url);
+    Ok(receipt)
+}
+
 fn run_wrap_inner(
     command: &[String],
     options: &WrapOptions,
@@ -276,57 +341,9 @@ fn run_wrap_inner(
         isolation: Some(wrapped_isolation(input_permissions_held)),
     };
 
-    // Wrap receipts need the same local causal evidence as pipeline receipts.
-    // These ledger operations use filesystem I/O only, including when the
-    // synchronous API is called from the CLI's existing Tokio runtime.
-    let mut ledger =
-        crate::storage::causal_ledger::CausalLedger::new(&options.workspace.join(".attest"))?;
-    ledger.init_local()?;
-    let environment_hash = blake3::hash(
-        format!(
-            "{}:{}:wrapped",
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        )
-        .as_bytes(),
-    )
-    .to_hex()
-    .to_string();
-    let step = &receipt.steps[0];
-    let event = ledger.record_event_local(
-        &options.name,
-        vec![],
-        &step.input_hash,
-        &step.output_hash,
-        step.exit_code,
-        &receipt.pipeline_hash,
-        &environment_hash,
-        Default::default(),
-    )?;
-    receipt.causal_events = vec![event.event_id.clone()];
-    receipt.causal_chain_hash = Some(crate::storage::causal_ledger::CausalLedger::chain_hash(&[
-        event,
-    ]));
+    record_causal_event(&mut receipt, options)?;
 
-    if options.sign {
-        let mut storage = Storage::new(&options.workspace)?;
-        let store = crate::keys::KeyStore::new(&options.workspace);
-        match store.select_signing_key(options.key.as_deref())? {
-            Some(signing_key) => storage.set_keypair(
-                crate::crypto::sign::AttestKeypair::from_signing_key(signing_key),
-            ),
-            // No managed key: fall back to the legacy auto-generated raw
-            // keypair under .attest/keys/ (same behavior as `attest run`).
-            None => storage.load_keypair(true)?,
-        }
-        receipt = storage.sign_receipt(&receipt)?;
-        if let Some(url) = &options.tsa {
-            receipt = storage.timestamp_receipt(&receipt, url)?;
-            tracing::info!("Signature timestamped by {}", url);
-        }
-    } else if options.tsa.is_some() {
-        anyhow::bail!("--timestamp requires --sign; there is no signature to timestamp");
-    }
+    receipt = sign_and_timestamp(receipt, options)?;
 
     let receipts_dir = options.workspace.join(".attest").join("receipts");
     std::fs::create_dir_all(&receipts_dir)

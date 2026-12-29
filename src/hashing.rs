@@ -170,49 +170,48 @@ fn collect_entries(
     for path in declared {
         let abs = workspace.join(path);
         reject_symlinked_parents(&workspace, path)?;
-        let meta = match std::fs::symlink_metadata(&abs) {
-            Ok(meta) => meta,
-            Err(_) => {
-                return Err(match kind {
-                    ManifestKind::Input => HashingError::MissingInput {
-                        step: step.to_string(),
-                        path: path.clone(),
-                    },
-                    ManifestKind::Output => HashingError::MissingOutput {
-                        step: step.to_string(),
-                        path: path.clone(),
-                    },
-                });
-            }
-        };
+        let meta = std::fs::symlink_metadata(&abs).map_err(|_| missing_path(step, path, kind))?;
 
         if meta.is_dir() {
-            let walker = walkdir::WalkDir::new(&abs)
-                .follow_links(false)
-                .sort_by_file_name();
-            for entry in walker {
-                let entry = entry.map_err(|e| {
-                    let err_path = e
-                        .path()
-                        .map(Path::to_path_buf)
-                        .unwrap_or_else(|| abs.clone());
-                    HashingError::Io {
-                        path: err_path,
-                        source: e.into(),
-                    }
-                })?;
-                let file_type = entry.file_type();
-                if file_type.is_dir() {
-                    continue;
-                }
-                add_entry(&workspace, entry.path(), declared, &mut entries)?;
-            }
+            add_directory(&workspace, &abs, declared, &mut entries)?;
         } else {
             add_entry(&workspace, &abs, declared, &mut entries)?;
         }
     }
 
     Ok(entries)
+}
+
+/// A declared path that is not there, named by the side that declared it.
+fn missing_path(step: &str, path: &Path, kind: ManifestKind) -> HashingError {
+    let (step, path) = (step.to_string(), path.to_path_buf());
+    match kind {
+        ManifestKind::Input => HashingError::MissingInput { step, path },
+        ManifestKind::Output => HashingError::MissingOutput { step, path },
+    }
+}
+
+/// Add every file below a declared directory. Links are recorded, not
+/// followed.
+fn add_directory(
+    workspace: &Path,
+    directory: &Path,
+    declared: &[PathBuf],
+    entries: &mut BTreeMap<String, String>,
+) -> Result<(), HashingError> {
+    let walker = walkdir::WalkDir::new(directory)
+        .follow_links(false)
+        .sort_by_file_name();
+    for entry in walker {
+        let entry = entry.map_err(|e| HashingError::Io {
+            path: e.path().unwrap_or(directory).to_path_buf(),
+            source: e.into(),
+        })?;
+        if !entry.file_type().is_dir() {
+            add_entry(workspace, entry.path(), declared, entries)?;
+        }
+    }
+    Ok(())
 }
 
 /// A declared path is looked up by the operating system, which resolves a

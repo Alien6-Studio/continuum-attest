@@ -273,30 +273,9 @@ impl ModeConfig {
     /// Validate configuration consistency
     pub fn validate(&self) -> anyhow::Result<()> {
         match self.mode {
-            OperationMode::Light => {
-                if self.crypto.signatures_enabled && self.crypto.sign_all_steps {
-                    anyhow::bail!("Light mode should not sign all steps for performance reasons");
-                }
-            }
-            OperationMode::Verifiable => {
-                if !self.crypto.signatures_enabled {
-                    anyhow::bail!("Verifiable mode requires cryptographic signatures");
-                }
-                if !self.audit.merkle_tree_enabled {
-                    anyhow::bail!("Verifiable mode requires Merkle tree for audit trail");
-                }
-            }
-            OperationMode::FormalProof => {
-                if !self.crypto.signatures_enabled || !self.crypto.sign_all_steps {
-                    anyhow::bail!("Formal proof mode requires signatures on all steps");
-                }
-                if self.isolation.network_policy != crate::sandbox::NetworkPolicy::Disabled {
-                    anyhow::bail!("Formal proof mode requires network isolation");
-                }
-                if !self.audit.detailed_logging {
-                    anyhow::bail!("Formal proof mode requires detailed audit logging");
-                }
-            }
+            OperationMode::Light => self.validate_light()?,
+            OperationMode::Verifiable => self.validate_verifiable()?,
+            OperationMode::FormalProof => self.validate_formal_proof()?,
         }
 
         if self.crypto.hardware_security && !self.crypto.signatures_enabled {
@@ -307,6 +286,36 @@ impl ModeConfig {
             anyhow::bail!("max_parallel_steps must be greater than 0");
         }
 
+        Ok(())
+    }
+
+    fn validate_light(&self) -> anyhow::Result<()> {
+        if self.crypto.signatures_enabled && self.crypto.sign_all_steps {
+            anyhow::bail!("Light mode should not sign all steps for performance reasons");
+        }
+        Ok(())
+    }
+
+    fn validate_verifiable(&self) -> anyhow::Result<()> {
+        if !self.crypto.signatures_enabled {
+            anyhow::bail!("Verifiable mode requires cryptographic signatures");
+        }
+        if !self.audit.merkle_tree_enabled {
+            anyhow::bail!("Verifiable mode requires Merkle tree for audit trail");
+        }
+        Ok(())
+    }
+
+    fn validate_formal_proof(&self) -> anyhow::Result<()> {
+        if !self.crypto.signatures_enabled || !self.crypto.sign_all_steps {
+            anyhow::bail!("Formal proof mode requires signatures on all steps");
+        }
+        if self.isolation.network_policy != crate::sandbox::NetworkPolicy::Disabled {
+            anyhow::bail!("Formal proof mode requires network isolation");
+        }
+        if !self.audit.detailed_logging {
+            anyhow::bail!("Formal proof mode requires detailed audit logging");
+        }
         Ok(())
     }
 
@@ -531,11 +540,7 @@ impl AttestCore {
         let pipeline_path = pipeline_path.unwrap_or("attest.yaml");
         let workspace = std::env::current_dir()?;
 
-        if !workspace.join(".attest").is_dir() {
-            anyhow::bail!("not an ATTEST repository (run 'attest init')");
-        }
-
-        let pipeline = Pipeline::load(pipeline_path).await?;
+        let pipeline = load_workspace_pipeline(&workspace, pipeline_path).await?;
         info!("Running pipeline: {}", pipeline_path);
         info!("Using operation mode: {}", self.mode_config.mode);
 
@@ -553,19 +558,7 @@ impl AttestCore {
         }
         let receipt = match executor.run(&pipeline).await {
             Ok(receipt) => receipt,
-            Err(err) => {
-                if let Some(hashing_err) = err.downcast_ref::<crate::hashing::HashingError>() {
-                    if matches!(
-                        hashing_err,
-                        crate::hashing::HashingError::MissingInput { .. }
-                            | crate::hashing::HashingError::MissingOutput { .. }
-                    ) {
-                        eprintln!("error: {}", hashing_err);
-                        return Ok(1);
-                    }
-                }
-                return Err(err);
-            }
+            Err(err) => return missing_file_exit_code(err),
         };
 
         let receipt = match timestamp_if_requested(&storage, receipt, tsa) {
@@ -573,65 +566,10 @@ impl AttestCore {
             Err(code) => return Ok(code),
         };
 
-        let label: String = pipeline
-            .name
-            .clone()
-            .map(|n| {
-                n.chars()
-                    .map(|c| {
-                        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                            c
-                        } else {
-                            '-'
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_else(|| receipt.pipeline_hash.chars().take(8).collect());
-
-        let receipts_dir = workspace.join(".attest").join("receipts");
-        std::fs::create_dir_all(&receipts_dir)?;
-        let stamp = UtcTime::now().format_compact();
-        let receipt_path = crate::storage::write_receipt_unique(
-            &receipts_dir,
-            &stamp,
-            Some(&label),
-            &serde_yaml::to_string(&receipt)?,
-        )?;
-        println!("{}", receipt_path.display());
-
-        // Failures must be visible on the console, not only
-        // buried in the receipt: name the failed step, its exit code, and
-        // the tail of its captured output.
-        let mut any_failed = false;
-        for step in &receipt.steps {
-            if step.exit_code != 0 {
-                any_failed = true;
-                eprintln!(
-                    "step '{}' failed with exit code {}",
-                    step.name, step.exit_code
-                );
-                let output = if step.stderr.trim().is_empty() {
-                    ("stdout", &step.stdout)
-                } else {
-                    ("stderr", &step.stderr)
-                };
-                if !output.1.trim().is_empty() {
-                    eprintln!("--- {} of '{}' (tail) ---", output.0, step.name);
-                    for line in output_tail(output.1, 20) {
-                        eprintln!("  {}", line);
-                    }
-                }
-            }
-        }
-        // Steps the executor skipped because a dependency did not succeed
-        // are absent from the receipt (they produced no hashes to record).
-        for name in pipeline.steps.keys() {
-            if !receipt.steps.iter().any(|s| &s.name == name) {
-                eprintln!("step '{}' skipped: a dependency did not succeed", name);
-            }
-        }
-        Ok(if any_failed { 1 } else { 0 })
+        store_receipt(&workspace, &pipeline, &receipt)?;
+        report_failed_steps(&receipt);
+        report_skipped_steps(&pipeline, &receipt);
+        Ok(exit_code_for(&[&receipt]))
     }
 
     /// Run the pipeline twice in two distinct fresh workspaces and compare
@@ -654,27 +592,10 @@ impl AttestCore {
         let pipeline_path = pipeline_path.unwrap_or("attest.yaml");
         let workspace = std::env::current_dir()?;
 
-        if !workspace.join(".attest").is_dir() {
-            anyhow::bail!("not an ATTEST repository (run 'attest init')");
-        }
-
-        let pipeline = Pipeline::load(pipeline_path).await?;
+        let pipeline = load_workspace_pipeline(&workspace, pipeline_path).await?;
         info!("Reproducibility check: {}", pipeline_path);
 
-        // Two fresh workspace copies under distinct absolute paths.
-        let mut run_dirs = Vec::new();
-        for tag in ["a", "b"] {
-            let dir =
-                std::env::temp_dir().join(format!("attest-repro-{}-{}", std::process::id(), tag));
-            if dir.exists() {
-                std::fs::remove_dir_all(&dir)?;
-            }
-            copy_tree(&workspace, &dir)?;
-            for sub in [".attest/receipts", ".attest/cache", ".attest/objects"] {
-                std::fs::create_dir_all(dir.join(sub))?;
-            }
-            run_dirs.push(dir);
-        }
+        let run_dirs = fresh_workspaces(&workspace)?;
 
         // Execute both runs, restoring the working directory whatever
         // happens (executor hashing and step commands are cwd-relative).
@@ -684,54 +605,15 @@ impl AttestCore {
             Ok(receipts) => receipts,
             Err(err) => {
                 cleanup_dirs(&run_dirs);
-                if let Some(hashing_err) = err.downcast_ref::<crate::hashing::HashingError>() {
-                    if matches!(
-                        hashing_err,
-                        crate::hashing::HashingError::MissingInput { .. }
-                            | crate::hashing::HashingError::MissingOutput { .. }
-                    ) {
-                        eprintln!("error: {}", hashing_err);
-                        return Ok(1);
-                    }
-                }
-                return Err(err);
+                return missing_file_exit_code(err);
             }
         };
         let [mut receipt_a, receipt_b]: [crate::storage::Receipt; 2] = receipts;
 
-        // Compare per-step output hashes.
-        let hashes_b: HashMap<&str, &str> = receipt_b
-            .steps
-            .iter()
-            .map(|s| (s.name.as_str(), s.output_hash.as_str()))
-            .collect();
-        let mut divergent: Vec<(String, String, String)> = Vec::new();
-        for step in &receipt_a.steps {
-            if let Some(hash_b) = hashes_b.get(step.name.as_str()) {
-                if step.output_hash != *hash_b {
-                    divergent.push((
-                        step.name.clone(),
-                        step.output_hash.clone(),
-                        (*hash_b).to_string(),
-                    ));
-                }
-            }
-        }
-
-        if !divergent.is_empty() {
-            eprintln!(
-                "reproducibility check failed: {} step(s) diverged between the two runs",
-                divergent.len()
-            );
-            for (name, hash_a, hash_b) in &divergent {
-                eprintln!("step {}:", name);
-                eprintln!("  output hash (run A): {}", hash_a);
-                eprintln!("  output hash (run B): {}", hash_b);
-                if let Some(step) = pipeline.steps.get(name) {
-                    print_manifest_diff(name, &step.outputs, &run_dirs[0], &run_dirs[1]);
-                }
-            }
-        }
+        let divergent = divergent_steps(&receipt_a, &receipt_b);
+        report_divergence(&pipeline, &divergent, &run_dirs);
+        // Nothing below reads the two copies, and signing can end the run.
+        cleanup_dirs(&run_dirs);
 
         let verified = divergent.is_empty();
         receipt_a.reproducibility = Some(crate::storage::ReproducibilityInfo {
@@ -743,14 +625,7 @@ impl AttestCore {
         // Sign only after the reproducibility block is attached, so the
         // signature covers it. Signing uses the original workspace's keys.
         if config.sign_results {
-            let mut storage = Storage::new(&workspace)?;
-            let store = crate::keys::KeyStore::new(&workspace);
-            match store.select_signing_key(key)? {
-                Some(signing_key) => storage.set_keypair(
-                    crate::crypto::sign::AttestKeypair::from_signing_key(signing_key),
-                ),
-                None => storage.load_keypair(true)?,
-            }
+            let storage = signing_storage(&workspace, key)?;
             receipt_a = storage.sign_receipt(&receipt_a)?;
             receipt_a = match timestamp_if_requested(&storage, receipt_a, tsa) {
                 Ok(receipt) => receipt,
@@ -761,37 +636,11 @@ impl AttestCore {
             return Ok(2);
         }
 
-        cleanup_dirs(&run_dirs);
-
-        let label: String = pipeline
-            .name
-            .clone()
-            .map(|n| {
-                n.chars()
-                    .map(|c| {
-                        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                            c
-                        } else {
-                            '-'
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_else(|| receipt_a.pipeline_hash.chars().take(8).collect());
-        let receipts_dir = workspace.join(".attest").join("receipts");
-        std::fs::create_dir_all(&receipts_dir)?;
-        let stamp = UtcTime::now().format_compact();
-        let receipt_path = crate::storage::write_receipt_unique(
-            &receipts_dir,
-            &stamp,
-            Some(&label),
-            &serde_yaml::to_string(&receipt_a)?,
-        )?;
-        println!("{}", receipt_path.display());
-
-        let any_failed = receipt_a.steps.iter().any(|s| s.exit_code != 0)
-            || receipt_b.steps.iter().any(|s| s.exit_code != 0);
-        Ok(if any_failed || !verified { 1 } else { 0 })
+        store_receipt(&workspace, &pipeline, &receipt_a)?;
+        if !verified {
+            return Ok(1);
+        }
+        Ok(exit_code_for(&[&receipt_a, &receipt_b]))
     }
 
     /// Execute the pipeline once in each prepared directory (hermetic env,
@@ -819,6 +668,191 @@ impl AttestCore {
             .try_into()
             .map_err(|_| anyhow::anyhow!("expected exactly two runs"))
     }
+}
+
+/// Load a pipeline for a workspace that `attest init` has prepared.
+async fn load_workspace_pipeline(
+    workspace: &std::path::Path,
+    pipeline_path: &str,
+) -> Result<Pipeline> {
+    if !workspace.join(".attest").is_dir() {
+        anyhow::bail!("not an ATTEST repository (run 'attest init')");
+    }
+    Pipeline::load(pipeline_path).await
+}
+
+/// A declared input or output that is not there is a failed run (exit code
+/// 1), not an operational error: say which file, and keep any other error.
+fn missing_file_exit_code(err: anyhow::Error) -> Result<i32> {
+    use crate::hashing::HashingError;
+    match err.downcast_ref::<HashingError>() {
+        Some(
+            missing @ (HashingError::MissingInput { .. } | HashingError::MissingOutput { .. }),
+        ) => {
+            eprintln!("error: {}", missing);
+            Ok(1)
+        }
+        _ => Err(err),
+    }
+}
+
+/// 0 when every step of every receipt succeeded, 1 otherwise.
+fn exit_code_for(receipts: &[&crate::storage::Receipt]) -> i32 {
+    let any_failed = receipts
+        .iter()
+        .flat_map(|receipt| &receipt.steps)
+        .any(|step| step.exit_code != 0);
+    i32::from(any_failed)
+}
+
+/// The label in a receipt's file name: the pipeline's name reduced to
+/// characters safe in a path, else the start of the pipeline hash.
+fn receipt_label(pipeline: &Pipeline, receipt: &crate::storage::Receipt) -> String {
+    let Some(name) = &pipeline.name else {
+        return receipt.pipeline_hash.chars().take(8).collect();
+    };
+    name.chars()
+        .map(|c| match c {
+            '.' | '_' | '-' => c,
+            c if c.is_ascii_alphanumeric() => c,
+            _ => '-',
+        })
+        .collect()
+}
+
+/// Write the receipt under `.attest/receipts` and print its path.
+fn store_receipt(
+    workspace: &std::path::Path,
+    pipeline: &Pipeline,
+    receipt: &crate::storage::Receipt,
+) -> Result<()> {
+    let receipts_dir = workspace.join(".attest").join("receipts");
+    std::fs::create_dir_all(&receipts_dir)?;
+    let receipt_path = crate::storage::write_receipt_unique(
+        &receipts_dir,
+        &UtcTime::now().format_compact(),
+        Some(&receipt_label(pipeline, receipt)),
+        &serde_yaml::to_string(receipt)?,
+    )?;
+    println!("{}", receipt_path.display());
+    Ok(())
+}
+
+/// Failures must be visible on the console, not only buried in the
+/// receipt: name the failed step, its exit code, and the tail of its
+/// captured output.
+fn report_failed_steps(receipt: &crate::storage::Receipt) {
+    for step in receipt.steps.iter().filter(|step| step.exit_code != 0) {
+        eprintln!(
+            "step '{}' failed with exit code {}",
+            step.name, step.exit_code
+        );
+        let (stream, output) = if step.stderr.trim().is_empty() {
+            ("stdout", &step.stdout)
+        } else {
+            ("stderr", &step.stderr)
+        };
+        if output.trim().is_empty() {
+            continue;
+        }
+        eprintln!("--- {} of '{}' (tail) ---", stream, step.name);
+        for line in output_tail(output, 20) {
+            eprintln!("  {}", line);
+        }
+    }
+}
+
+/// Steps the executor skipped because a dependency did not succeed are
+/// absent from the receipt (they produced no hashes to record).
+fn report_skipped_steps(pipeline: &Pipeline, receipt: &crate::storage::Receipt) {
+    for name in pipeline.steps.keys() {
+        if !receipt.steps.iter().any(|s| &s.name == name) {
+            eprintln!("step '{}' skipped: a dependency did not succeed", name);
+        }
+    }
+}
+
+/// Two fresh copies of the workspace under distinct absolute paths, each
+/// with an empty cache.
+fn fresh_workspaces(workspace: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
+    let mut run_dirs = Vec::new();
+    for tag in ["a", "b"] {
+        let dir = std::env::temp_dir().join(format!("attest-repro-{}-{}", std::process::id(), tag));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        copy_tree(workspace, &dir)?;
+        for sub in [".attest/receipts", ".attest/cache", ".attest/objects"] {
+            std::fs::create_dir_all(dir.join(sub))?;
+        }
+        run_dirs.push(dir);
+    }
+    Ok(run_dirs)
+}
+
+/// A step whose two runs produced different outputs.
+struct DivergentStep {
+    name: String,
+    hash_a: String,
+    hash_b: String,
+}
+
+/// Compare per-step output hashes.
+fn divergent_steps(
+    receipt_a: &crate::storage::Receipt,
+    receipt_b: &crate::storage::Receipt,
+) -> Vec<DivergentStep> {
+    let hashes_b: HashMap<&str, &str> = receipt_b
+        .steps
+        .iter()
+        .map(|s| (s.name.as_str(), s.output_hash.as_str()))
+        .collect();
+    receipt_a
+        .steps
+        .iter()
+        .filter_map(|step| {
+            let hash_b = *hashes_b.get(step.name.as_str())?;
+            (step.output_hash != hash_b).then(|| DivergentStep {
+                name: step.name.clone(),
+                hash_a: step.output_hash.clone(),
+                hash_b: hash_b.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn report_divergence(
+    pipeline: &Pipeline,
+    divergent: &[DivergentStep],
+    run_dirs: &[std::path::PathBuf],
+) {
+    if divergent.is_empty() {
+        return;
+    }
+    eprintln!(
+        "reproducibility check failed: {} step(s) diverged between the two runs",
+        divergent.len()
+    );
+    for step in divergent {
+        eprintln!("step {}:", step.name);
+        eprintln!("  output hash (run A): {}", step.hash_a);
+        eprintln!("  output hash (run B): {}", step.hash_b);
+        if let Some(declared) = pipeline.steps.get(&step.name) {
+            print_manifest_diff(&step.name, &declared.outputs, &run_dirs[0], &run_dirs[1]);
+        }
+    }
+}
+
+/// The workspace's storage, holding the key that signs its receipts.
+fn signing_storage(workspace: &std::path::Path, key: Option<&str>) -> Result<Storage> {
+    let mut storage = Storage::new(workspace)?;
+    match crate::keys::KeyStore::new(workspace).select_signing_key(key)? {
+        Some(signing_key) => storage.set_keypair(
+            crate::crypto::sign::AttestKeypair::from_signing_key(signing_key),
+        ),
+        None => storage.load_keypair(true)?,
+    }
+    Ok(storage)
 }
 
 /// Print the first differing output-manifest lines between the two runs of

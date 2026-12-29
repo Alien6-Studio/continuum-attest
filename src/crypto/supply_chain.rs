@@ -443,6 +443,49 @@ impl SupplyChainVerifier {
         }
     }
 
+    /// IMG-7: SBOM.
+    fn sbom_check(&self, request: &SupplyChainRequest) -> Result<CheckResult, SignFailure> {
+        if !request.require_sbom {
+            return Ok(CheckResult::skipped(
+                "sbom",
+                "not enforced (pass --require-sbom)".to_string(),
+            ));
+        }
+        let sbom = self.inspect(&request.image_ref, "SBOM")?;
+        Ok(match check_sbom(&sbom) {
+            Ok(count) => CheckResult::pass("sbom", format!("{count} valid SPDX document(s)")),
+            Err(detail) => CheckResult::fail("sbom", detail),
+        })
+    }
+
+    /// IMG-9/IMG-10: signature with optional revision annotation, by key or
+    /// by a pinned keyless identity.
+    fn signature_check(&self, request: &SupplyChainRequest) -> Result<CheckResult, SignFailure> {
+        let Some(signer) = requested_signer(request) else {
+            return Ok(CheckResult::skipped(
+                "signature",
+                "not enforced (pass --key, or --certificate-identity with --certificate-oidc-issuer)"
+                    .to_string(),
+            ));
+        };
+        let cosign = self.cosign.as_deref().expect("cosign located");
+        // Keep the exported-key tempdir alive for the verify call.
+        let (_kms_guard, signer) = match signer {
+            Signer::Key(key_uri) if key_uri.starts_with("azurekms://") => {
+                let (guard, path) = self.export_kms_public_key(cosign, &key_uri)?;
+                (Some(guard), Signer::Key(path.to_string_lossy().to_string()))
+            }
+            other => (None, other),
+        };
+        let revision = request.expected_revision.as_deref();
+        Ok(
+            match self.verify_signature(cosign, &signer, revision, &request.image_ref) {
+                Ok(()) => CheckResult::pass("signature", valid_signature_detail(&signer, revision)),
+                Err(detail) => CheckResult::fail("signature", detail),
+            },
+        )
+    }
+
     /// Run all enforced checks and build the report. Operational
     /// problems (exit 2) abort; check failures (exit 1) are recorded.
     pub fn verify(&self, request: &SupplyChainRequest) -> Result<SupplyChainReport, SignFailure> {
@@ -451,21 +494,7 @@ impl SupplyChainVerifier {
             validate_revision(revision)?;
         }
 
-        let mut checks = Vec::new();
-
-        // IMG-7: SBOM.
-        if request.require_sbom {
-            let sbom = self.inspect(&request.image_ref, "SBOM")?;
-            checks.push(match check_sbom(&sbom) {
-                Ok(count) => CheckResult::pass("sbom", format!("{count} valid SPDX document(s)")),
-                Err(detail) => CheckResult::fail("sbom", detail),
-            });
-        } else {
-            checks.push(CheckResult::skipped(
-                "sbom",
-                "not enforced (pass --require-sbom)".to_string(),
-            ));
-        }
+        let mut checks = vec![self.sbom_check(request)?];
 
         // IMG-8: provenance structure, plus revision binding when an
         // expected revision is given.
@@ -475,105 +504,9 @@ impl SupplyChainVerifier {
         } else {
             None
         };
-        if request.require_provenance {
-            let provenance = provenance.as_ref().expect("provenance inspected");
-            checks.push(match check_provenance(provenance) {
-                Ok(count) => {
-                    CheckResult::pass("provenance", format!("{count} valid SLSA document(s)"))
-                }
-                Err(detail) => CheckResult::fail("provenance", detail),
-            });
-        } else {
-            checks.push(CheckResult::skipped(
-                "provenance",
-                "not enforced (pass --require-provenance)".to_string(),
-            ));
-        }
-        if let Some(expected) = &request.expected_revision {
-            let provenance = provenance.as_ref().expect("provenance inspected");
-            checks.push(match check_revision_binding(provenance, expected) {
-                Ok(Some(count)) => CheckResult::pass(
-                    "revision",
-                    format!("{count} SLSA v1 document(s) record revision {expected}"),
-                ),
-                // A revision was required and nothing in the provenance
-                // can be held to it: that is missing evidence, not a check
-                // to skip.
-                Ok(None) => CheckResult::fail(
-                    "revision",
-                    format!(
-                        "no SLSA v1 document carries a vcs.revision to compare against {expected}"
-                    ),
-                ),
-                Err(detail) => CheckResult::fail("revision", detail),
-            });
-        } else {
-            checks.push(CheckResult::skipped(
-                "revision",
-                "not enforced (pass --expected-revision)".to_string(),
-            ));
-        }
-
-        // IMG-9/IMG-10: signature with optional revision annotation, by
-        // key or by a pinned keyless identity.
-        let signer = if let Some(key_uri) = &request.key_uri {
-            Some(Signer::Key(key_uri.clone()))
-        } else {
-            match (
-                &request.certificate_identity,
-                &request.certificate_oidc_issuer,
-            ) {
-                (Some(identity), Some(issuer)) => Some(Signer::Identity {
-                    identity: identity.clone(),
-                    issuer: issuer.clone(),
-                }),
-                _ => None,
-            }
-        };
-        if let Some(signer) = signer {
-            let cosign = self.cosign.as_deref().expect("cosign located");
-            // Keep the exported-key tempdir alive for the verify call.
-            let (kms_guard, signer) = match signer {
-                Signer::Key(key_uri) if key_uri.starts_with("azurekms://") => {
-                    let (guard, path) = self.export_kms_public_key(cosign, &key_uri)?;
-                    (Some(guard), Signer::Key(path.to_string_lossy().to_string()))
-                }
-                other => (None, other),
-            };
-            checks.push(
-                match self.verify_signature(
-                    cosign,
-                    &signer,
-                    request.expected_revision.as_deref(),
-                    &request.image_ref,
-                ) {
-                    Ok(()) => CheckResult::pass(
-                        "signature",
-                        match (&signer, &request.expected_revision) {
-                            (Signer::Key(_), Some(revision)) => format!(
-                                "cosign signature valid with {REVISION_ANNOTATION}={revision}"
-                            ),
-                            (Signer::Key(_), None) => "cosign signature valid".to_string(),
-                            (Signer::Identity { identity, issuer }, Some(revision)) => format!(
-                                "cosign signature valid for {identity} issued by {issuer} with \
-                                 {REVISION_ANNOTATION}={revision}"
-                            ),
-                            (Signer::Identity { identity, issuer }, None) => {
-                                format!("cosign signature valid for {identity} issued by {issuer}")
-                            }
-                        },
-                    ),
-                    Err(detail) => CheckResult::fail("signature", detail),
-                },
-            );
-            drop(kms_guard);
-        } else {
-            checks.push(CheckResult::skipped(
-                "signature",
-                "not enforced (pass --key, or --certificate-identity with --certificate-oidc-issuer)"
-                    .to_string(),
-            ));
-        }
+        checks.push(provenance_check(request, provenance.as_ref()));
+        checks.push(revision_check(request, provenance.as_ref()));
+        checks.push(self.signature_check(request)?);
 
         // One policy model: the verdict is derived from what was required,
         // and a required check that did not pass is named.
@@ -600,6 +533,71 @@ impl SupplyChainVerifier {
             policy: crate::verify::PolicyOutcome { required, unmet },
         })
     }
+}
+
+/// IMG-8: provenance structure.
+fn provenance_check(
+    request: &SupplyChainRequest,
+    provenance: Option<&serde_json::Value>,
+) -> CheckResult {
+    if !request.require_provenance {
+        return CheckResult::skipped(
+            "provenance",
+            "not enforced (pass --require-provenance)".to_string(),
+        );
+    }
+    match check_provenance(provenance.expect("provenance inspected")) {
+        Ok(count) => CheckResult::pass("provenance", format!("{count} valid SLSA document(s)")),
+        Err(detail) => CheckResult::fail("provenance", detail),
+    }
+}
+
+/// IMG-8: the provenance records the expected revision.
+fn revision_check(
+    request: &SupplyChainRequest,
+    provenance: Option<&serde_json::Value>,
+) -> CheckResult {
+    let Some(expected) = &request.expected_revision else {
+        return CheckResult::skipped(
+            "revision",
+            "not enforced (pass --expected-revision)".to_string(),
+        );
+    };
+    match check_revision_binding(provenance.expect("provenance inspected"), expected) {
+        Ok(Some(count)) => CheckResult::pass(
+            "revision",
+            format!("{count} SLSA v1 document(s) record revision {expected}"),
+        ),
+        // A revision was required and nothing in the provenance can be held
+        // to it: that is missing evidence, not a check to skip.
+        Ok(None) => CheckResult::fail(
+            "revision",
+            format!("no SLSA v1 document carries a vcs.revision to compare against {expected}"),
+        ),
+        Err(detail) => CheckResult::fail("revision", detail),
+    }
+}
+
+/// Who the caller requires to have signed the image, if anyone.
+fn requested_signer(request: &SupplyChainRequest) -> Option<Signer> {
+    if let Some(key_uri) = &request.key_uri {
+        return Some(Signer::Key(key_uri.clone()));
+    }
+    Some(Signer::Identity {
+        identity: request.certificate_identity.clone()?,
+        issuer: request.certificate_oidc_issuer.clone()?,
+    })
+}
+
+fn valid_signature_detail(signer: &Signer, revision: Option<&str>) -> String {
+    let mut detail = "cosign signature valid".to_string();
+    if let Signer::Identity { identity, issuer } = signer {
+        detail.push_str(&format!(" for {identity} issued by {issuer}"));
+    }
+    if let Some(revision) = revision {
+        detail.push_str(&format!(" with {REVISION_ANNOTATION}={revision}"));
+    }
+    detail
 }
 
 /// How the verification receipt is persisted (dogfooding:
