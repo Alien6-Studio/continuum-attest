@@ -1,4 +1,4 @@
-# 1.0.1 — Distant Bloom security fixes
+# 1.0.1 — Winter Lantern
 
 Security release: upgrade from 1.0.0. It closes several ways to bypass trust
 and revocation checks, and a causal export that could read files outside the
