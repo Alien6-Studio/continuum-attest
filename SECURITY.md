@@ -68,15 +68,14 @@ are listed in the README under *What it does not claim*.
   and covered by the runner's signature. `--timestamp` replaces it with an
   RFC 3161 authority's attestation, which is what makes the revocation check
   meaningful; without it, verification says so.
-- **Revocation does not travel.** `attest keys revoke` writes to a local
-  trust store. There is no distribution mechanism and no notion of freshness,
-  so a third party verifying your receipt cannot learn that you revoked a
-  key. This is the gap that most limits the guarantees above, and closing it
-  is on the roadmap.
-- **The causal root is anchored, not published.** The signature covers it and
-  a timestamp token covers the signature, so an anchored history cannot be
-  rewritten. There is no public log, so a withheld receipt — or two histories
-  shown to two people — goes unnoticed.
+- **Revocation travels only as far as a bundle is carried.** A recipient
+  learns that you revoked a key when they import a trust bundle you issued
+  afterwards. Nothing pushes or fetches it; the verdict reports how current
+  the recipient's trust material is.
+- **The causal root is published only if you ask.** Without publication to a
+  log, a withheld receipt, or two histories shown to two people, goes
+  unnoticed. With it, only comparing checkpoints exposes a log that shows
+  different views.
 - **A signing key is bound to no identity.** It proves that whoever held the
   private half signed, nothing more.
 
