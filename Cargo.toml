@@ -28,7 +28,6 @@ exclude = [
   ".attest/",
   ".github/",
   ".gitlab-ci.yml",
-  ".trunk/",
   "target/",
 ]
 
