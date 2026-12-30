@@ -420,6 +420,34 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # After the upload, and never blocking: a copy kept for consultation is
+      # not a condition for shipping. The endpoint checks the signature itself.
+      - name: Send the signed receipts to Attest Enterprise
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        env:
+          TOKEN: ${{ secrets.ATTEST_ENTERPRISE_TOKEN }}
+          ENDPOINT: ${{ vars.ATTEST_ENTERPRISE_URL }}
+          ORGANIZATION: ${{ vars.ATTEST_ENTERPRISE_ORGANIZATION }}
+          SOURCE_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TOKEN" ] || [ -z "$ENDPOINT" ] || [ -z "$ORGANIZATION" ]; then
+            echo "Attest Enterprise is not configured; nothing sent."
+            exit 0
+          fi
+          release=()
+          case "$SOURCE_REF" in
+            refs/tags/*) release=(-H "X-Attest-Release: ${SOURCE_REF#refs/tags/}") ;;
+          esac
+          for receipt in .attest/receipts/*.yaml; do
+            printf 'Authorization: Bearer %s\n' "$TOKEN" | curl --fail-with-body --silent --show-error \
+              --proto '=https' --retry 3 --max-time 60 -H @- \
+              -H "X-Attest-Organization: $ORGANIZATION" -H "X-Attest-Project: github.com/$GITHUB_REPOSITORY" "${release[@]}" \
+              -H 'Content-Type: application/octet-stream' --data-binary "@$receipt" --output /dev/null \
+              "${ENDPOINT%/}/api/v1/receipts"
+          done
+
   sbom:
     name: SBOM
     needs: gates
