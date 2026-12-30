@@ -80,6 +80,9 @@ Exit codes are `0` pass, `1` verification failure and `2` operational error.
 `--format json` emits one record per receipt, described by a
 [JSON schema](schemas/verification-result-v1.schema.json).
 
+See it accept and refuse a delivery in the
+[supplier delivery example](examples/supplier-delivery/).
+
 ## Features
 
 - **CI adoption:** wrap an existing build command and publish its evidence. See
