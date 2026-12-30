@@ -1,11 +1,14 @@
 //! OCI image signing via cosign (`attest image sign`).
 //!
-//! Implements the signing half of the image supply-chain spec
-//! (`docs/image-signing.md` in continuum-attest-www): IMG-2 (digest
-//! references only), IMG-3 (KMS-backed keys), IMG-4 (revision
-//! annotation), IMG-6 (clean-tree precondition), IMG-11 (signing
-//! receipt) and IMG-12 (exit codes: 0 signed, 1 precondition failed,
-//! 2 operational error).
+//! The IMG-n labels used here and in the tests name these rules:
+//! - IMG-2: digest references only, never a tag
+//! - IMG-3: KMS-backed key, a file key only with `--allow-file-key`
+//! - IMG-4: annotation with the full git revision
+//! - IMG-6: refuse a dirty working tree unless told otherwise
+//! - IMG-11: every signature writes a receipt
+//! - IMG-12: exit codes 0 signed, 1 precondition failed, 2 operational error
+//!
+//! IMG-7 to IMG-10 are the verification rules, in `supply_chain`.
 //!
 //! Signing shells out to the `cosign` binary, like
 //! `image_verification::verify_with_cosign`. Minimum supported cosign
