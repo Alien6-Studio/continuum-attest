@@ -32,6 +32,15 @@ c0335f6989c2c2eb8d3476ab9e3ee971d180a4389276abcd2070c52486ab7b96  tests/fixtures
 e7978e2e593324d035236a265cc4b9bf095073ccb3b01f3f4b0e10ffd9151e36  tests/fixtures/compat/v0.3.1/workspace/attest.yaml
 ec90915fa26ab012a89a88ecc8b47e4dd76c4adfd6abd1fc10e321b0fca18d1d  tests/fixtures/compat/v0.3.1/workspace/in.txt
 ab9f0cbc5b8963bba157b965a7012407cad122c6c9d907ac4d00cb0a2aa47bc9  tests/fixtures/compat/v0.3.1/workspace/out.txt
+254556066b78cda630b7272e4c0b8cfc66fbb9de44de563705639998a127b420  tests/fixtures/compat/v1.0.1/archive.attest.tar.zst
+7c69c8b596091ac11d974e292695350c514c0dbc1dc0e669c2f2b600110d0f42  tests/fixtures/compat/v1.0.1/bundle.json
+36026c3dee94793bc7a62450247d33112b577bbd45de3b0ce6084c7b1c19fd6d  tests/fixtures/compat/v1.0.1/evidence.tar.zst
+11a74679190ef5245101bfe62a92ddfc4c96dd530f9102e9c66feaa5a64f0ba6  tests/fixtures/compat/v1.0.1/receipt.yaml
+6b7fa87a082394a2a0afbc5090e3637cd94528bc1fef5d22e7f4596b3803f450  tests/fixtures/compat/v1.0.1/trust/ba1e4a8940c0d5c105fdd2f221442608.pub
+f8503737faa83251c28b89124929b9578afad2230666408470102c20b82d93b6  tests/fixtures/compat/v1.0.1/trust/trust.toml
+e7978e2e593324d035236a265cc4b9bf095073ccb3b01f3f4b0e10ffd9151e36  tests/fixtures/compat/v1.0.1/workspace/attest.yaml
+ec90915fa26ab012a89a88ecc8b47e4dd76c4adfd6abd1fc10e321b0fca18d1d  tests/fixtures/compat/v1.0.1/workspace/in.txt
+ab9f0cbc5b8963bba157b965a7012407cad122c6c9d907ac4d00cb0a2aa47bc9  tests/fixtures/compat/v1.0.1/workspace/out.txt
 2f818f31a41b12b47794dee32b3484ab3b568968afc59949e336e387bacd5e95  tests/fixtures/identity/artifact.txt
 6b25ba62934df27b3defdfc1f5dfb50eb92b8194556b490d6506bebc1e11a60f  tests/fixtures/identity/github.sigstore.json
 8d99aa481e63bbe01bdee3338a68e44de90f33209726a74b11d251a17a0c5c11  tests/fixtures/identity/trusted-root.json

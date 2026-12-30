@@ -12,6 +12,9 @@ Each `v<release>/` directory holds what that release wrote, byte for byte.
 | 0.2.0 | 3 | `attest-archive/v1` | schema 1 | not available |
 | 0.3.0 | 3 | `attest-archive/v1` | schema 1 | `attest-evidence/v1` |
 | 0.3.1 | 3 | `attest-archive/v1` | schema 1 | `attest-evidence/v2` |
+| 1.0.1 | 3 | `attest-archive/v1` | schema 1 | `attest-evidence/v2` |
+
+0.4.0 and 1.0.0 have no fixtures.
 
 Receipt schemas 1 and 2 predate the first release and were never published,
 so no release wrote one.
@@ -23,9 +26,10 @@ In each directory:
 - `archive.attest.tar.zst`: `attest causal export` of that receipt.
 - `trust/`: the producer's trust store, public keys only.
 - `workspace/`: the pipeline, its input and its output.
-- `bundle.json`: `attest trust bundle --valid-for 30`, valid from
-  2026-11-30T10:43Z to 2026-12-30T10:43Z. The test judges it at
-  2026-12-10T00:00:00Z.
+- `bundle.json`: `attest trust bundle --valid-for 30`. Up to 0.3.1 it is
+  valid from 2026-11-30T10:43Z to 2026-12-30T10:43Z and judged at
+  2026-12-10T00:00:00Z; for 1.0.1, from 2026-12-30T09:15Z to
+  2027-01-29T09:15Z and judged at 2027-01-10T00:00:00Z.
 - `evidence.tar.zst`: `attest evidence pack` of that receipt.
 
 ## What the test holds the current code to
@@ -49,7 +53,8 @@ In each directory:
 
 ## Provenance
 
-Produced on 2026-11-30 on macOS aarch64. For each release, the tag was built
+Produced on macOS aarch64, on 2026-11-30 up to 0.3.1 and on 2026-12-30 for
+1.0.1. For each release, the tag was built
 with `cargo build --release` and that binary ran, in a throwaway workspace:
 
 ```
@@ -58,7 +63,7 @@ attest keys generate --name builder
 attest run --sign
 attest causal export --receipt <receipt> --output archive.attest.tar.zst
 attest trust bundle --output bundle.json --valid-for 30      # 0.2.0 and later
-attest evidence pack --output evidence.tar.zst <receipt>     # 0.3.0 and 0.3.1
+attest evidence pack --output evidence.tar.zst <receipt>     # 0.3.0 and later
 ```
 
 Each release then verified its own archive and evidence before anything was

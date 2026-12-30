@@ -15,13 +15,14 @@ use attest::verify::{
 use std::path::{Path, PathBuf};
 
 /// Releases with material here, oldest first.
-const RELEASES: [&str; 4] = ["v0.1.0", "v0.2.0", "v0.3.0", "v0.3.1"];
+const RELEASES: [&str; 5] = ["v0.1.0", "v0.2.0", "v0.3.0", "v0.3.1", "v1.0.1"];
 /// Releases that could issue a trust bundle.
-const WITH_BUNDLE: [&str; 3] = ["v0.2.0", "v0.3.0", "v0.3.1"];
+const WITH_BUNDLE: [&str; 4] = ["v0.2.0", "v0.3.0", "v0.3.1", "v1.0.1"];
 /// Releases that could pack evidence, and the format each wrote.
-const WITH_EVIDENCE: [(&str, &str); 2] = [
+const WITH_EVIDENCE: [(&str, &str); 3] = [
     ("v0.3.0", "attest-evidence/v1"),
     ("v0.3.1", "attest-evidence/v2"),
+    ("v1.0.1", "attest-evidence/v2"),
 ];
 
 fn fixture(release: &str, file: &str) -> PathBuf {
@@ -31,19 +32,28 @@ fn fixture(release: &str, file: &str) -> PathBuf {
         .join(file)
 }
 
-/// Inside the month every bundle here is valid for.
-fn clock() -> attest::utc::UtcTime {
-    "2026-12-10T00:00:00Z".parse().unwrap()
+/// Inside the month the release's bundle is valid for.
+fn clock(release: &str) -> attest::utc::UtcTime {
+    let instant = match release {
+        "v1.0.1" => "2027-01-10T00:00:00Z",
+        _ => "2026-12-10T00:00:00Z",
+    };
+    instant.parse().unwrap()
 }
 
-fn options(trust_store: PathBuf, workspace: &Path, recompute: bool) -> VerifyOptions {
+fn options(
+    release: &str,
+    trust_store: PathBuf,
+    workspace: &Path,
+    recompute: bool,
+) -> VerifyOptions {
     VerifyOptions {
         check_signatures: true,
         recompute,
         workspace: workspace.to_path_buf(),
         trust_store: Some(trust_store),
         trust_receipt_timestamp: false,
-        now: Some(clock()),
+        now: Some(clock(release)),
         policy: Policy::default(),
     }
 }
@@ -100,7 +110,7 @@ fn a_receipt_from_each_release_verifies_and_recomputes() {
         let verdict = verify_receipt_bytes(
             &receipt,
             "receipt.yaml",
-            &options(fixture(release, "trust"), scratch.path(), true),
+            &options(release, fixture(release, "trust"), scratch.path(), true),
         )
         .unwrap();
 
@@ -127,7 +137,7 @@ fn an_archive_from_each_release_verifies_with_its_chain() {
         let scratch = tempfile::tempdir().unwrap();
         let verdict = verify_archive(
             &fixture(release, "archive.attest.tar.zst"),
-            &options(fixture(release, "trust"), scratch.path(), false),
+            &options(release, fixture(release, "trust"), scratch.path(), false),
         )
         .unwrap();
 
@@ -153,7 +163,7 @@ fn a_bundle_from_each_release_is_accepted_and_carries_trust() {
     for release in WITH_BUNDLE {
         let path = fixture(release, "bundle.json");
         let bundle = attest::trust::read(&path).unwrap();
-        let failed: Vec<_> = attest::trust::examine(&bundle, clock())
+        let failed: Vec<_> = attest::trust::examine(&bundle, clock(release))
             .into_iter()
             .filter(|c| !c.passed)
             .map(|c| format!("{}: {}", c.name, c.detail))
@@ -165,7 +175,7 @@ fn a_bundle_from_each_release_is_accepted_and_carries_trust() {
             recipient.path(),
             &path,
             Some(&bundle.issuer.key_id),
-            clock(),
+            clock(release),
         )
         .unwrap();
 
@@ -174,6 +184,7 @@ fn a_bundle_from_each_release_is_accepted_and_carries_trust() {
             &receipt,
             "receipt.yaml",
             &options(
+                release,
                 recipient.path().join(".attest/trust"),
                 recipient.path(),
                 false,
@@ -259,9 +270,11 @@ fn v1_evidence_cannot_show_the_linkage_the_default_now_requires() {
         .unwrap_or_default();
     assert_eq!(unmet, [Requirement::Linkage], "{}", describe(&v1));
 
-    let v2 = evidence_verdict("v0.3.1", &default);
-    assert!(v2.passed(), "{}", describe(&v2));
-    assert_eq!(status(&v2, "chain-linkage"), CheckStatus::Pass);
+    for release in ["v0.3.1", "v1.0.1"] {
+        let v2 = evidence_verdict(release, &default);
+        assert!(v2.passed(), "{release}:\n{}", describe(&v2));
+        assert_eq!(status(&v2, "chain-linkage"), CheckStatus::Pass, "{release}");
+    }
 }
 
 // What follows is the other half of compatibility: a version this release
@@ -286,7 +299,7 @@ fn an_archive_of_a_later_format_is_refused_by_name() {
 
     let Err(err) = verify_archive(
         &later,
-        &options(fixture("v0.3.1", "trust"), scratch.path(), false),
+        &options("v0.3.1", fixture("v0.3.1", "trust"), scratch.path(), false),
     ) else {
         panic!("an attest-archive/v2 archive reached a verdict");
     };
@@ -331,7 +344,8 @@ fn a_bundle_of_a_later_schema_is_refused_by_name() {
     let later = scratch.path().join("later.json");
     std::fs::write(&later, serde_json::to_vec_pretty(&bundle).unwrap()).unwrap();
 
-    let Err(err) = attest::trust::import(scratch.path(), &later, Some(&issuer), clock()) else {
+    let Err(err) = attest::trust::import(scratch.path(), &later, Some(&issuer), clock("v0.3.1"))
+    else {
         panic!("a schema 2 bundle was imported");
     };
     let message = format!("{err:#}");

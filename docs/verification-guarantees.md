@@ -62,8 +62,7 @@ The archive, evidence and import results are not covered by it.
 - [Recorded verdicts](../tests/fixtures/verdicts/README.md) fix the expected
   result of valid, altered and incomplete evidence.
 - [Compatibility fixtures](../tests/fixtures/compat/README.md) check that
-  evidence written by 0.1.0, 0.2.0, 0.3.0 and 0.3.1 is still read. Later
-  releases have no fixtures there yet.
+  evidence written by 0.1.0, 0.2.0, 0.3.0, 0.3.1 and 1.0.1 is still read.
 
 These are the project's own tests. An independent review is cited here only
 with a public report stating its author, scope, revision, date and the status
