@@ -64,7 +64,7 @@ zstd = "0.14"
 
 # System interaction
 tempfile = "3.8"
-walkdir = "2.4"
+walkdir = "3.1"
 which = "8.0"
 num_cpus = "1.16"
 uuid = { version = "1.0", features = ["v4"] }
