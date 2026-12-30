@@ -111,6 +111,7 @@ The [threat model](docs/threat-model.md) details each limit.
 
 - [Guides and CLI reference](https://attest.continuu.ms/en/docs/)
 - [Specifications](docs/specifications/) and [compatibility policy](docs/specifications/compatibility-policy.md)
+- [What a verification establishes](docs/verification-guarantees.md): guarantees, limits, what to keep
 - [Supported versions and platforms](docs/support.md)
 - [Roadmap](ROADMAP.md)
 

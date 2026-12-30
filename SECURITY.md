@@ -44,7 +44,12 @@ fast as we can, regardless of the 90 days.
 The latest released minor version of the current major line receives security
 fixes. The previous major line receives them for six months after the next
 major release. Support windows, platforms and notice are in
-`docs/support.md`.
+[docs/support.md](docs/support.md).
+
+Published advisories, with affected and fixed versions, are listed under
+[Security advisories](https://github.com/Alien6-Studio/continuum-attest/security/advisories).
+To judge whether one affects a decision you already made, see
+[What a verification establishes](docs/verification-guarantees.md#decisions-made-before-101).
 
 ## In scope
 
@@ -77,7 +82,8 @@ are listed in the README under *What it does not claim*.
   unnoticed. With it, only comparing checkpoints exposes a log that shows
   different views.
 - **A signing key is bound to no identity.** It proves that whoever held the
-  private half signed, nothing more.
+  private half signed, nothing more. A workflow identity is checked only when
+  the evidence carries one and the recipient supplies an identity policy.
 
 Reports that one of these is worse than described, or that a stated mitigation
 does not hold, are in scope and welcome.

@@ -22,8 +22,9 @@ restate them and does not contradict them.
 - **Supported source build** means the declared minimum Rust version
   (`rust-version` in `Cargo.toml`, currently 1.89) builds it, checked by the
   `msrv` job. Raising it is a minor release and is noted in the release notes.
-- Windows is excluded on purpose: key files (mode 0600) and the connection
-  directory (0700) rely on Unix permissions with no equivalent implemented.
+- Windows is excluded on purpose: key files (mode 0600) and the temporary
+  directory for KMS public keys (0700) rely on Unix permissions with no
+  equivalent implemented.
   Adding Windows means writing that code first.
 - External tools are separate requirements: Cosign 3 or later for workflow
   identity; a container runtime for capsules.

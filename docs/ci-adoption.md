@@ -1,4 +1,4 @@
-# Attesting an existing CI build (0.3 — Ember Sky)
+# Attesting an existing CI build
 
 The GitHub action and GitLab component wrap one existing command, sign its
 receipt with a local Ed25519 key, and package the declared output files with
@@ -6,21 +6,23 @@ that receipt. Set `identity: true` to also attach a Sigstore bundle identifying
 the CI workflow. A recipient verifies the resulting `release.attest.tar.zst`
 on another machine with its own trust configuration and no network.
 
-The producer needs Attest 0.3.1 or newer, Linux x86_64, Python 3, Bash, curl, tar and
+The producer needs Attest 1.0.1 or newer, Linux x86_64, Python 3, Bash, curl, tar and
 sha256sum. Identity signing also needs a separately installed, pinned Cosign 3
 binary and network access to its signing services. The integrations download
 the Attest tarball and install it only after checking the supplied SHA-256.
-Use the version and digest of the release you audited, or a verified internal
+Use the version and digest of the release you reviewed, or a verified internal
 release mirror. Replace every `<...>` placeholder before using an example.
-Use 0.3.1 or newer for the complete-evidence contract and separate
-`attest timestamp` phase.
+The complete-evidence contract and separate `attest timestamp` phase exist
+since 0.3.1, but versions before 1.0.1 are affected by
+[GHSA-qmfj-h6r6-9vqg](https://github.com/Alien6-Studio/continuum-attest/security/advisories/GHSA-qmfj-h6r6-9vqg).
+Recipients need 1.0.1 or newer too.
 
 Identity signing publishes the receipt digest and signing metadata to the
 configured Sigstore transparency log. It does not upload the source tree or
 the packaged artifacts. This identity proof does not publish the receipt's
-causal ledger root as specified by the separate 0.4 milestone.
+causal ledger root.
 
-For the opt-in causal-root publication being developed in 0.4, see the
+For the opt-in causal-root publication, available since 0.4.0, see the
 [publication guide](publication.md). Its `log-publication-*` outcomes are
 separate from the artifact-upload `publication-*` outcomes documented here.
 
@@ -72,7 +74,7 @@ jobs:
       - id: attest
         uses: Alien6-Studio/continuum-attest/ci-templates/github/attest-action@<AUDITED_COMMIT_SHA>
         with:
-          version: '0.3.1'
+          version: '1.0.1'
           sha256: '<PINNED_LINUX_X86_64_TARBALL_SHA256>'
           step-name: build
           inputs: 'src Cargo.toml Cargo.lock'
@@ -134,7 +136,7 @@ include:
       job-name: release-build
       stage: build
       image: '<YOUR_BUILD_IMAGE>@sha256:<PINNED_IMAGE_DIGEST>'
-      version: '0.3.1'
+      version: '1.0.1'
       sha256: '<PINNED_LINUX_X86_64_TARBALL_SHA256>'
       step-name: build
       inputs: 'src Cargo.toml Cargo.lock'
@@ -197,9 +199,9 @@ cd recipient
 attest keys import /trusted-channel/release.pub --name approved-release
 ```
 
-Alternatively import an updated signed trust bundle using the 0.2 trust
-workflow. Keep an independently authenticated Sigstore `trusted-root.json`
-beside the following policy when workflow identity is required.
+Alternatively import an updated signed trust bundle with
+`attest trust import`. Keep an independently authenticated Sigstore
+`trusted-root.json` beside the following policy when workflow identity is required.
 
 For a GitHub producer, `github-policy.json` is:
 
@@ -266,7 +268,7 @@ For the example build that means
 nothing about another file someone distributes beside it.
 
 To demonstrate the network boundary on Linux, prepare a local verifier image
-containing Attest 0.3 and Cosign 3, then run:
+containing Attest 1.0.1 or newer and Cosign 3, then run:
 
 ```sh
 docker run --rm --pull=never --network none \
@@ -395,8 +397,8 @@ trust roots; merely having a private GitLab server does not provide that
 signing service.
 
 The [0.3.1 qualification record](https://github.com/Alien6-Studio/continuum-attest/issues/25)
-now includes a real self-managed GitLab pipeline: fresh provider-issued
-identity, transferred evidence, offline acceptance, and the specific artifact
+covers that version only. It includes a real self-managed GitLab pipeline:
+fresh provider-issued identity, transferred evidence, offline acceptance, and the specific artifact
 and workflow refusals with exit-code assertions. The same delivered evidence
 was checked on a second machine without network access. That qualification
 used temporary test signing infrastructure; production deployments still need
@@ -432,7 +434,8 @@ those bytes until the archive has been produced.
 
 The `attest-evidence/v2` package is a deterministic tar.zst containing the
 receipt, declared artifact payloads, referenced capsule manifests and causal
-events, and optional workflow bundle. See the normative
+events, and optional workflow bundle. With a publication record it is written
+as `attest-evidence/v3`. See the normative
 [evidence format and completeness rules](evidence-format.md). Verification
 reads entries without extracting them onto the filesystem. Symlink artifacts
 store the UTF-8 bytes of the link target path; those bytes establish the recorded link, not

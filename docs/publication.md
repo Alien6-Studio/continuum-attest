@@ -109,9 +109,9 @@ build time and does not establish correct execution or universal log honesty.
 ## Opt in from CI
 
 The GitHub action and GitLab component add `log-publication-policy` (default
-`off`), `log-config` and `log-timeout-secs`. Use an audited 0.4 integration and
-binary. Configuring an endpoint without an explicit policy is refused before
-the build. A failed build preserves its exit code and does not publish a log
+`off`), `log-config` and `log-timeout-secs`. Use an integration and
+binary you have reviewed, 1.0.1 or newer. Configuring an endpoint without an
+explicit policy is refused before the build. A failed build preserves its exit code and does not publish a log
 entry. A successful signed build publishes before packing its evidence.
 
 `log-publication-status`, `log-publication-reason` and `log-publication-record`
