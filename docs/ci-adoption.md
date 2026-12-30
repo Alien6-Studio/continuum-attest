@@ -440,7 +440,7 @@ as `attest-evidence/v3`. See the normative
 reads entries without extracting them onto the filesystem. Symlink artifacts
 store the UTF-8 bytes of the link target path; those bytes establish the recorded link, not
 the contents of an undeclared file it might point to. The receipt remains the
-signed authority for artifact paths, kinds, sizes and digests.
+signed authority for artifact paths, kinds and digests.
 
 Archive entries use mode 0644; original executable permissions are not part
 of this package format. Distribute executable files in your native release
@@ -449,6 +449,7 @@ package and check them using `--artifact-root` when those permissions matter.
 The reader caps compressed archives and individual entries at 64 MiB,
 decompressed archives at 512 MiB and entry count at 10,000. Packing caps total
 artifact payloads at 256 MiB. A resource-limit refusal is an operational error,
-not a passing or failing assessment of the build. These packages therefore
-target bounded release artifacts; larger distributions need a different
-packaging strategy.
+not a passing or failing assessment of the build. One case differs: a file
+read through `--artifact-root` that exceeds 64 MiB fails the `artifacts` check
+and exits 1. For larger distributions, see
+[large files delivered beside their evidence](large-artifacts.md).
