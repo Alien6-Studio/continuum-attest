@@ -19,6 +19,9 @@ cargo install continuum-attest --version __VERSION__ --locked
   A refused signature or timestamp no longer leaves them on disk.
 - The command line and the pipeline runner are split into smaller steps, with
   more tests. Order, messages and outcomes do not change.
+- In GitHub Actions and GitLab CI, `run` warns on stderr when Git cannot
+  establish the source commit or origin, and says what to check. Receipts and
+  exit codes do not change.
 - Dependencies are updated. Hashes and evidence do not change.
 
 ## Example

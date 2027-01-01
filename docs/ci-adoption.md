@@ -366,6 +366,53 @@ publication before an upload acknowledgement. Cancellation or an unavailable
 reporting channel can prevent delivery of a report; the CI job's failure must
 then remain visible.
 
+## Troubleshooting Git provenance
+
+In GitHub Actions and GitLab CI, `attest run` prints one warning on stderr when
+Git cannot establish the source commit or the origin:
+
+```text
+warning: Git provenance is incomplete: <what is missing, and what to check>
+```
+
+The warning does not change the build, the exit code, the receipt or its
+signature. The receipt leaves the missing field out; CI variables such as
+`GITHUB_SHA` or `CI_COMMIT_SHA` are never used in its place. `--quiet` hides the
+warning.
+
+`attest` calls Git itself, so Git and the checkout are needed where `attest`
+runs, not only where the job starts:
+
+| Situation | What to do |
+|---|---|
+| GitHub Actions, no repository found | Run `actions/checkout` before `attest`. In a job container without Git, that action downloads the files without `.git`: install Git in the image first. |
+| GitLab CI, no repository found | Check that `GIT_STRATEGY` is not `none` or `empty` for this job. |
+| Minimal build image | Install Git in it. GitLab clones from a separate helper image, so a successful checkout does not prove that the build image has Git. |
+| Container given only the sources | Run `attest` outside it, around the container command, or mount the whole checkout including `.git`. |
+| Custom `--workspace` | Point it to the checkout or a directory inside it. The caller's directory is not used. |
+| Git fails for an undetermined reason | Run `git rev-parse HEAD` in the workspace as the same user. If Git rejects the ownership of the directory, run `attest` as the user who owns the checkout; keep that protection enabled. |
+
+These commands show what Git can read without printing the origin URL, which
+can contain a job token:
+
+```sh
+git --version
+git rev-parse --is-inside-work-tree
+git rev-parse HEAD
+git config --get remote.origin.url >/dev/null && echo "origin is configured"
+```
+
+The commit and the origin are separate facts. Without an origin, or with one
+that is not an HTTP(S) or SSH URL, the receipt still records the commit but not
+the repository. Without a commit, it records no source at all, and a
+verification with `--identity-policy` refuses it because that policy compares
+the receipt's commit with the certified revision. A missing origin does not
+cause that refusal.
+
+A detached HEAD is normal in CI. A shallow clone is enough as long as HEAD is
+present, so a full history is not needed here. Never copy Git credentials into a
+build image to silence this warning.
+
 ## Executable acceptance and refusal examples
 
 [CI adoption contract](../.github/workflows/ci-adoption.yml) runs the actual

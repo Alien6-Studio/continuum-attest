@@ -673,7 +673,7 @@ impl<'a> Executor<'a> {
 
     pub async fn run(&mut self, pipeline: &Pipeline) -> Result<Receipt> {
         let start_time = Instant::now();
-        let mut provenance = crate::provenance::collect(
+        let mut provenance = crate::provenance::collect_for_run(
             &std::env::current_dir()?,
             pipeline.name.clone(),
             self.config.hermetic_env
