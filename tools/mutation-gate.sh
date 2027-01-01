@@ -326,11 +326,11 @@ new = s.replace(old, """                            "network",
 mutate "signing authority is loaded after the steps" src/executor/mod.rs \
   security_invariants forging_a_signature_with_authority_available_during_the_build_is_refused \
   'old = """        let start_time = Instant::now();
-        let mut provenance = crate::provenance::collect("""
+        let mut provenance = crate::provenance::collect_for_run("""
 assert s.count(old) == 1, "start of Executor::run moved"
 new = s.replace(old, """        let start_time = Instant::now();
         self.load_signing_key()?;
-        let mut provenance = crate::provenance::collect(""")'
+        let mut provenance = crate::provenance::collect_for_run(""")'
 
 mutate "declared inputs are unwritable while the step runs" src/executor/mod.rs \
   security_invariants forging_a_declared_input_from_inside_the_step_is_refused \
