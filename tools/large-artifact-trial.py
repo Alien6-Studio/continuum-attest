@@ -31,6 +31,10 @@ STATEMENT = "release.intoto.json"
 CAUSAL = "causal.attest.tar.zst"
 SUMS = "dist/SHA256SUMS"
 TRUST = ".attest/trust"
+SOURCE = "version.txt"
+ARTIFACT = "a.bin"
+VERIFY_ARTIFACTS = "evidence verify --artifact-root"
+OVER_THE_LIMIT = "artifact is 67108864"
 
 
 def write_payload(path, size, kind):
@@ -112,12 +116,12 @@ class Trial:
 
     def produce(self, files, kind="repeated", sums=False, name="build"):
         """Build and sign. `sums` attests a digest list instead of the files."""
-        (self.supplier / "version.txt").write_text("1\n")
+        (self.supplier / SOURCE).write_text("1\n")
         self.files = [f"dist/{n}" for n in files]
         outputs = [SUMS] if sums else self.files
         command = [sys.executable, Path(__file__).resolve(), "--build", kind,
                    *(["--sums"] if sums else []), *(f"{n}={s}" for n, s in files.items())]
-        self.quiet(self.supplier, "run", "--wrap", "--name", name, "--input", "version.txt",
+        self.quiet(self.supplier, "run", "--wrap", "--name", name, "--input", SOURCE,
                    *(a for o in outputs for a in ("--output", o)),
                    "--report", "build.json", "--", *command)
         self.receipt = json.loads((self.supplier / "build.json").read_text())["receipt"]
@@ -181,7 +185,7 @@ def evidence_accepted(trial, files, kind):
     trial.pack()
     trial.hand_over(EVIDENCE)
     trial.recipient_step("evidence verify", trial.evidence_command(False))
-    trial.recipient_step("evidence verify --artifact-root", trial.evidence_command(True))
+    trial.recipient_step(VERIFY_ARTIFACTS, trial.evidence_command(True))
     trial.refusals("--artifact-root", trial.evidence_command(True),
                    "artifact digest mismatch", "cannot read artifact")
     trial.recipient_step("evidence verify, file missing", trial.evidence_command(False))
@@ -194,12 +198,12 @@ def evidence_refused(trial, files, kind, reason):
 
 def delivered_file_grew(trial):
     """The embedded copy fits; the delivered file does not."""
-    trial.produce({"a.bin": MIB})
+    trial.produce({ARTIFACT: MIB})
     trial.pack()
     trial.hand_over(EVIDENCE)
-    write_payload(trial.delivery / "dist/a.bin", 64 * MIB + 1, "repeated")
-    trial.recipient_step("evidence verify --artifact-root", trial.evidence_command(True),
-                         1, "artifact is 67108864")
+    write_payload(trial.delivery / "dist" / ARTIFACT, 64 * MIB + 1, "repeated")
+    trial.recipient_step(VERIFY_ARTIFACTS, trial.evidence_command(True),
+                         1, OVER_THE_LIMIT)
 
 
 def intoto_accepted(trial, files, kind):
@@ -232,16 +236,16 @@ def causal_archive(trial, files, kind):
 
 def recompute(trial, files, kind):
     trial.produce(files, kind)
-    trial.hand_over(trial.receipt, extra=["version.txt"])
+    trial.hand_over(trial.receipt, extra=[SOURCE])
     command = [trial.attest, "verify", Path(trial.receipt).name, "--trust-store", TRUST,
                "--recompute", "--workspace", "delivery",
                "--require", "signature,success,recompute"]
     trial.recipient_step("verify --recompute", command)
     trial.refusals("--recompute", command, "output hash mismatch", "dist/")
-    write_payload(trial.delivery / trial.files[0], files["a.bin"], kind)
+    write_payload(trial.delivery / trial.files[0], files[ARTIFACT], kind)
     trial.recipient_step("--recompute, file restored", command)
-    (trial.delivery / "version.txt").unlink()
-    trial.recipient_step("--recompute, source missing", command, 1, "version.txt")
+    (trial.delivery / SOURCE).unlink()
+    trial.recipient_step("--recompute, source missing", command, 1, SOURCE)
 
 
 def delivery_receipt(trial, files, kind):
@@ -264,7 +268,7 @@ def digest_list(trial, files, kind):
     trial.produce(files, kind, sums=True)
     trial.pack()
     trial.hand_over(EVIDENCE, extra=[SUMS])
-    trial.recipient_step("evidence verify --artifact-root", trial.evidence_command(True))
+    trial.recipient_step(VERIFY_ARTIFACTS, trial.evidence_command(True))
     check = [*(["sha256sum"] if shutil.which("sha256sum") else ["shasum", "-a", "256"]),
              "-c", SUMS]
     trial.step("sha256sum -c", trial.delivery, check, 0)
@@ -283,7 +287,7 @@ def digest_list(trial, files, kind):
 
 
 def cases(large):
-    one = lambda size: {"a.bin": size}
+    one = lambda size: {ARTIFACT: size}
     many = lambda count, size: {f"{n}.bin": size for n in range(count)}
     return [
         ("evidence, 64 MiB repeated", evidence_accepted, one(64 * MIB), "repeated"),
@@ -291,7 +295,7 @@ def cases(large):
         ("evidence, 64 MiB random", evidence_refused, one(64 * MIB), "random",
          "resource limit (compressed)"),
         ("evidence, 64 MiB + 1 byte", evidence_refused, one(64 * MIB + 1), "repeated",
-         "artifact is 67108864"),
+         OVER_THE_LIMIT),
         ("evidence, 4 x 63 MiB repeated", evidence_accepted, many(4, 63 * MIB), "repeated"),
         ("evidence, 4 x 64 MiB repeated", evidence_refused, many(4, 64 * MIB), "repeated",
          "evidence payload exceeds 256 MiB"),
@@ -299,7 +303,7 @@ def cases(large):
         ("in-toto, 64 MiB random", intoto_accepted, one(64 * MIB), "random"),
         ("in-toto, 5 x 60 MiB random", intoto_accepted, many(5, 60 * MIB), "random"),
         ("in-toto, 64 MiB + 1 byte", intoto_refused, one(64 * MIB + 1), "random",
-         "artifact is 67108864"),
+         OVER_THE_LIMIT),
         (f"causal archive, {large} MiB", causal_archive, one(large * MIB), "random"),
         (f"recompute, {large} MiB", recompute, one(large * MIB), "random"),
         (f"delivery receipt, {large} MiB", delivery_receipt, one(large * MIB), "random"),

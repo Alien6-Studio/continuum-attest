@@ -119,6 +119,15 @@ jobs:
       - name: Test GitHub and GitLab orchestration
         run: python3 -m unittest discover -s ci-templates/tests -v
 
+      # A release inconsistency is cheaper to find in the pull request that
+      # introduces it than on the day of the tag.
+      - name: Test the release tools
+        run: python3 -m unittest discover -s tools/tests -v
+
+      - name: Check that this tree could be released
+        run: |
+          python3 tools/release-preflight.py plan --ref refs/heads/rehearsal --sha "$(git rev-parse HEAD)"
+
   offline-identity:
     name: Sigstore verification without network
     runs-on: ubuntu-latest

@@ -7,6 +7,13 @@ name: Release
 #
 # It would be odd for this project in particular to ship an unattested
 # download.
+#
+# Dispatched from a branch, the same workflow is a rehearsal: same gates, same
+# builds, same evidence, under names that say `rehearsal`. It cannot reach the
+# release key, the publication steps or Attest Enterprise, because the two jobs
+# that can, `sign` and `publish`, run for a `v*` tag only. `rehearse` takes
+# their place with a temporary key. tests/release_workflow.rs checks this
+# separation; docs/release-process.md describes both runs.
 
 on:
   push:
@@ -17,8 +24,33 @@ permissions:
   contents: read
 
 jobs:
+  # Before anything costly and before any secret: the ref, Cargo.toml,
+  # Cargo.lock and the notes describe one version, or nothing starts. Every
+  # file name below is built from this job's `label`, never from the ref.
+  preflight:
+    name: Release preflight
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      label: ${{ steps.plan.outputs.label }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      title: ${{ steps.plan.outputs.title }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.98.1"
+      - name: Test the release tools
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/tests -v
+      - name: Check the version, the lock, the ref and the notes
+        id: plan
+        run: python3 tools/release-preflight.py plan --ref "$GITHUB_REF" --sha "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
   dependencies:
     name: Check release dependencies
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,8 +70,11 @@ jobs:
   # permission hardening is `#[cfg(unix)]` with no Windows
   # equivalent, so a Windows build would write key material with
   # inherited ACLs. Adding the target means writing that code first.
+  # tools/release-preflight.py holds the third copy, as the set of files a
+  # release must contain: it refuses a platform more or a platform less.
   platforms:
     name: Platforms
+    needs: preflight
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.list.outputs.matrix }}
@@ -76,8 +111,12 @@ jobs:
 
   build:
     name: ${{ matrix.name }}
-    needs: [platforms, gates]
+    needs: [preflight, platforms, gates]
     runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      LABEL: ${{ needs.preflight.outputs.label }}
+      PLATFORM: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
@@ -103,27 +142,9 @@ jobs:
       - name: Record the build inputs
         run: |
           set -euo pipefail
-          INFO="attest-${GITHUB_REF_NAME}-${{ matrix.name }}.build-info.json"
-          python3 - "$INFO" "${{ matrix.name }}" <<'PY'
-          import json, hashlib, subprocess, sys
-          info, name = sys.argv[1], sys.argv[2]
-          rustc = subprocess.check_output(["rustc", "-vV"], text=True)
-          fields = dict(line.split(": ", 1) for line in rustc.splitlines() if ": " in line)
-          cargo = subprocess.check_output(["cargo", "-V"], text=True).strip()
-          lock = hashlib.sha256(open("Cargo.lock", "rb").read()).hexdigest()
-          json.dump({
-              "platform": name,
-              "rustc": {"release": fields.get("release"), "commit": fields.get("commit-hash"),
-                        "host": fields.get("host"), "llvm": fields.get("LLVM version")},
-              "cargo": cargo,
-              "target": fields.get("host"),
-              "profile": "release",
-              "locked": True,
-              "cargo_lock_sha256": lock,
-              "source": {"ref": "${{ github.ref_name }}", "sha": "${{ github.sha }}"},
-          }, open(info, "w"), indent=2, sort_keys=True)
-          open(info, "a").write("\n")
-          PY
+          INFO="attest-${LABEL}-${PLATFORM}.build-info.json"
+          python3 tools/release-preflight.py build-info --platform "$PLATFORM" \
+            --ref "$GITHUB_REF" --sha "$GITHUB_SHA" "$INFO"
           cat "$INFO"
           echo "info=$INFO" >> "$GITHUB_OUTPUT"
         id: info
@@ -142,8 +163,7 @@ jobs:
         id: package
         run: |
           set -euo pipefail
-          PKG="attest-${GITHUB_REF_NAME}-${{ matrix.name }}.tar.gz"
-          ./target/release/attest --version
+          PKG="attest-${LABEL}-${PLATFORM}.tar.gz"
           ( cd target/release
             TZ=UTC touch -t 202401010000.00 attest
             if tar --version 2>/dev/null | head -1 | grep -q GNU; then
@@ -156,6 +176,18 @@ jobs:
               | gzip -n -9 > "$GITHUB_WORKSPACE/$PKG" )
           shasum -a 256 "$PKG" > "$PKG.sha256"
           echo "pkg=$PKG" >> "$GITHUB_OUTPUT"
+
+      # The packaged binary, on the platform it is for: no later job can run
+      # the other three.
+      - name: Check the version the packaged binary announces
+        env:
+          PKG: ${{ steps.package.outputs.pkg }}
+        run: |
+          set -euo pipefail
+          shasum -a 256 -c "$PKG.sha256"
+          mkdir "$RUNNER_TEMP/packaged"
+          tar -xzf "$PKG" -C "$RUNNER_TEMP/packaged" attest
+          python3 tools/release-preflight.py binary --version "$VERSION" "$RUNNER_TEMP/packaged/attest"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -242,8 +274,10 @@ jobs:
   # crate is a release subject like the binaries.
   crate:
     name: Source package
-    needs: gates
+    needs: [preflight, gates]
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
@@ -258,12 +292,10 @@ jobs:
       - name: Install the package the documented way
         run: |
           set -euo pipefail
-          version=$(cargo metadata --no-deps --format-version 1 \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
-          cargo install --locked --path "target/package/continuum-attest-${version}" --root "$RUNNER_TEMP/install"
-          "$RUNNER_TEMP/install/bin/attest" --version
-          cp "target/package/continuum-attest-${version}.crate" .
-          echo "crate=continuum-attest-${version}.crate" >> "$GITHUB_OUTPUT"
+          cargo install --locked --path "target/package/continuum-attest-${VERSION}" --root "$RUNNER_TEMP/install"
+          python3 tools/release-preflight.py binary --version "$VERSION" "$RUNNER_TEMP/install/bin/attest"
+          cp "target/package/continuum-attest-${VERSION}.crate" .
+          echo "crate=continuum-attest-${VERSION}.crate" >> "$GITHUB_OUTPUT"
         id: pkg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -277,14 +309,24 @@ jobs:
   # authority, so nothing a build step does can reach it.
   evidence:
     name: Produce the release evidence
-    needs: [gates, build, crate, sbom]
+    needs: [preflight, gates, build, crate, sbom]
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      LABEL: ${{ needs.preflight.outputs.label }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
+
+      # Every platform, its checksum, its build inputs, the package and the
+      # SBOM, before any evidence is produced about them.
+      - name: Check that the built set is complete and is this build
+        run: |
+          python3 tools/release-preflight.py artifacts --version "$VERSION" --label "$LABEL" \
+            --ref "$GITHUB_REF" --sha "$GITHUB_SHA" artifacts
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
@@ -293,6 +335,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - run: cargo build --release --locked
+      - run: python3 tools/release-preflight.py binary --version "$VERSION" target/release/attest
 
       - name: Run and verify the attested pipeline
         run: |
@@ -319,15 +362,19 @@ jobs:
 
   # Holds the key and runs nothing the project controls. The key lives in
   # this environment, not in repository secrets: only a job that declares
-  # the environment can read it, which means a tag is the only path to a
-  # signature, and protection rules on the environment can require a human
-  # to approve even that. The verifier is built before the key is
+  # the environment can read it, and the condition below makes a tag the only
+  # path to it. Protection rules on the environment can require a human to
+  # approve even that. The verifier is built before the key is
   # installed; after it, the only commands are attest's own.
   sign:
     name: Sign the release evidence
+    if: startsWith(github.ref, 'refs/tags/v')
     environment: release
-    needs: evidence
+    needs: [preflight, evidence]
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      LABEL: ${{ needs.preflight.outputs.label }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
@@ -343,11 +390,19 @@ jobs:
           path: .attest/receipts
 
       # The published set, as the evidence job saw it, so that the binding
-      # can be checked here, on every run, tag or rehearsal.
+      # can be checked here. It is checked again before the key is installed:
+      # nothing inconsistent gets a signature.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
       - run: rm -rf artifacts/receipts-unsigned
+      - name: Check the version and the set about to be signed
+        run: |
+          set -euo pipefail
+          python3 tools/release-preflight.py binary --version "$VERSION" target/release/attest
+          python3 tools/release-preflight.py artifacts --version "$VERSION" --label "$LABEL" \
+            --ref "$GITHUB_REF" --sha "$GITHUB_SHA" \
+            --receipts .attest/receipts artifacts
 
       # Outside the workspace, on purpose: the key is never a file a build
       # step could have read, even though no build step runs here.
@@ -373,40 +428,15 @@ jobs:
       - name: Sign and timestamp every receipt
         env:
           ATTEST_KEYS_DIR: ${{ runner.temp }}/keys
+          KEY_ID: ${{ vars.ATTEST_KEY_ID }}
         run: |
-          set -euo pipefail
-          # Sectigo asks scripted signers to leave at least 15 seconds
-          # between timestamp requests. The first receipt needs no delay.
-          timestamp_delay=0
-          for receipt in .attest/receipts/*.yaml; do
-            sleep "$timestamp_delay"
-            ./target/release/attest sign "$receipt" --key "${{ vars.ATTEST_KEY_ID }}" --timestamp
-            timestamp_delay=15
-          done
-          ./target/release/attest verify .attest/receipts/*.yaml \
-            --trust-store .attest/trust --require signature,timestamp --format text
+          tools/release-binding.sh sign "$KEY_ID"
 
-      # The binding, checked where it can run on a rehearsal as well as on
-      # a tag: the signed receipt against the set it was taken over. Then
-      # prove the refusal has teeth: change one byte of one artifact and
-      # require the check to fail, because a check that cannot be made to
-      # fail is decoration. The byte is put back before the set moves on.
+      # The signed receipt against the set it was taken over. Then prove the
+      # refusal has teeth: change one byte of one artifact and require the
+      # check to fail. `rehearse` runs the same two commands.
       - name: The binding holds, and refuses a replaced artifact
-        env:
-          ATTEST: ./target/release/attest
-        run: |
-          set -euo pipefail
-          receipt=$(ls .attest/receipts/receipt_*_release-artifacts_*.yaml)
-          tools/release-binding.sh check "$receipt"
-          target=$(find artifacts -name 'attest-*-macos-aarch64.tar.gz' | head -1)
-          cp "$target" "$RUNNER_TEMP/original"
-          printf 'x' | dd of="$target" bs=1 seek=100 conv=notrunc status=none
-          if tools/release-binding.sh check "$receipt"; then
-            echo "the binding accepted a replaced artifact; a check with no teeth guards nothing" >&2
-            exit 1
-          fi
-          cp "$RUNNER_TEMP/original" "$target"
-          tools/release-binding.sh check "$receipt"
+        run: tools/release-binding.sh prove .attest/receipts/receipt_*_release-artifacts_*.yaml
 
       # include-hidden-files: `.attest/` is a dotted directory and the action
       # skips hidden paths by default, so the receipts silently never
@@ -448,6 +478,79 @@ jobs:
               "${ENDPOINT%/}/api/v1/receipts"
           done
 
+  # What `sign` and `publish` do, minus what makes a release: no environment,
+  # no secret, no write permission. The receipts are signed by a key created
+  # here, trusted by a store created here, and refused by .attest/trust.
+  rehearse:
+    name: Rehearse signing and assembly
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    needs: [preflight, evidence, adoption]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      LABEL: ${{ needs.preflight.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+
+      - name: Separate the evidence from what it describes
+        run: |
+          set -euo pipefail
+          mkdir -p .attest/receipts
+          mv artifacts/receipts-unsigned/* .attest/receipts/
+          # A second attempt of this job finds what the first one uploaded.
+          rm -rf artifacts/receipts-unsigned artifacts/rehearsal-not-a-release
+
+      - name: Check the set about to be signed
+        run: |
+          python3 tools/release-preflight.py artifacts --version "$VERSION" --label "$LABEL" \
+            --ref "$GITHUB_REF" --sha "$GITHUB_SHA" \
+            --receipts .attest/receipts artifacts
+
+      - name: Unpack the rehearsed verifier
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/attest"
+          tar -xzf "artifacts/linux-x86_64/attest-${LABEL}-linux-x86_64.tar.gz" -C "$RUNNER_TEMP/attest" attest
+          python3 tools/release-preflight.py binary --version "$VERSION" "$RUNNER_TEMP/attest/attest"
+
+      - name: Sign, timestamp and bind with a temporary key
+        env:
+          ATTEST: ${{ runner.temp }}/attest/attest
+        run: tools/rehearse-signing.sh
+
+      - name: Assemble the assets, the checksums and the notes
+        run: |
+          set -euo pipefail
+          python3 tools/release-preflight.py assets --receipts .attest/receipts artifacts rehearsal
+          ( cd rehearsal && sha256sum --check SHA256SUMS )
+          python3 tools/release-preflight.py notes --version "$VERSION" > rehearsal/release-notes.md
+
+      - name: Say what was not rehearsed
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## Rehearsal \`$LABEL\`: nothing was published
+
+          Receipts are signed with a temporary key that no trust store knows.
+
+          Only a \`v*\` tag exercises the release key and its approval, GitHub
+          build provenance, the Sigstore signatures of the archives, the GitHub
+          Release and the copy sent to Attest Enterprise. Only publish-crate.yml
+          exercises crates.io.
+          EOF
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal-not-a-release
+          path: rehearsal/
+          if-no-files-found: error
+          retention-days: 7
+
   sbom:
     name: SBOM
     needs: gates
@@ -470,14 +573,13 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [build, crate, sign, sbom, adoption]
+    needs: [preflight, build, crate, sign, sbom, adoption]
     runs-on: ubuntu-latest
-    # Tags only. Without this, `workflow_dispatch` would try to publish a
-    # release from a branch, so there would be no way to rehearse the whole
-    # chain -- four platforms, attestation, SBOM, signing -- without creating
-    # something. Dispatched runs now do everything except publish, which is
-    # how you find out that a runner image disappeared or a secret was pasted
-    # with a stray newline before a tag exists.
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      LABEL: ${{ needs.preflight.outputs.label }}
+    # Tags only. A run dispatched from a branch ends with `rehearse`, which is
+    # how you find out that a runner image disappeared before a tag exists.
     if: startsWith(github.ref, 'refs/tags/v')
     # Configure this environment with a required reviewer: no release is
     # published without a human looking at the run first.
@@ -493,6 +595,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The condition above already excludes branches. This asks the same
+      # question of the sources, in the job that holds the write permissions.
+      - name: Refuse anything but this version's tag
+        run: |
+          python3 tools/release-preflight.py plan --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --require-tag
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -511,8 +619,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/attest"
-          tar -xzf artifacts/linux-x86_64/attest-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP/attest"
-          "$RUNNER_TEMP/attest/attest" --version
+          tar -xzf "artifacts/linux-x86_64/attest-${LABEL}-linux-x86_64.tar.gz" -C "$RUNNER_TEMP/attest"
+          python3 tools/release-preflight.py binary --version "$VERSION" "$RUNNER_TEMP/attest/attest"
+
+      - name: Check that the set about to be published is complete
+        run: |
+          python3 tools/release-preflight.py artifacts --version "$VERSION" --label "$LABEL" \
+            --ref "$GITHUB_REF" --sha "$GITHUB_SHA" \
+            --receipts receipts artifacts
 
       # Refuse to publish a set that differs, by a byte, from the one the
       # attest-self job signed and timestamped. The receipt is checked first
@@ -525,21 +639,13 @@ jobs:
 
       - name: Collect assets
         run: |
-          mkdir -p release
-          find artifacts -name 'attest-*.tar.gz*' -exec cp {} release/ \;
-          find artifacts -name 'attest-*.build-info.json' -exec cp {} release/ \;
-          cp artifacts/crate/*.crate release/
-          cp artifacts/sbom/attest-sbom.json release/
-          # Not `|| true`: attest shipping a release with no receipt of its
-          # own build is the one failure this project cannot paper over.
-          cp receipts/*.yaml release/
-          # One combined checksum file, so a user can check everything with a
-          # single `shasum -c`. Built from a sorted listing rather than globs:
-          # a glob that matches nothing would otherwise fail the step, and the
-          # order has to be stable for the file itself to be reproducible.
-          ( cd release
-            ls | grep -vE '\.sha256$|^SHA256SUMS$' | sort \
-              | xargs shasum -a 256 > SHA256SUMS )
+          set -euo pipefail
+          # Refuses to go on without the receipts: attest shipping a release
+          # with no receipt of its own build is the one failure this project
+          # cannot paper over. SHA256SUMS lists everything in a stable order,
+          # so a user can check it all with a single `shasum -c`.
+          python3 tools/release-preflight.py assets --receipts receipts artifacts release
+          ( cd release && sha256sum --check SHA256SUMS )
           ls -la release
 
       # GitHub-native build provenance: a signed SLSA attestation binding
@@ -559,46 +665,25 @@ jobs:
         with:
           inputs: release/*.tar.gz release/SHA256SUMS
 
+      # The note lives in .github/release-notes.md so it can be read and
+      # edited without touching this workflow. Only the version is
+      # substituted; everything a reader sees was reviewed in a diff. The
+      # release is named in the note's own first heading, checked by preflight.
       - name: Assemble the release notes
-        id: notes
         run: |
-          version="${GITHUB_REF_NAME#v}"
-
-          # The release is named in the note's own first heading, so the
-          # title and the text a reader sees come from one file.
-          heading=$(head -1 .github/release-notes.md | sed 's/^# //')
-          if [ -z "$heading" ]; then
-            echo ".github/release-notes.md has no title line" >&2
-            exit 1
-          fi
-          if [ "${heading%% — *}" != "$version" ]; then
-            echo "release notes title does not match tag $GITHUB_REF_NAME" >&2
-            exit 1
-          fi
-          echo "title=$heading" >> "$GITHUB_OUTPUT"
-          if [[ "${version%%+*}" == *-* ]]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          fi
-
-          # The note lives in .github/release-notes.md so it can be read and
-          # edited without touching this workflow. Only the version is
-          # substituted; everything a reader sees was reviewed in a diff.
-          # The title line is dropped from the body: GitHub shows it above.
-          tail -n +2 .github/release-notes.md \
-            | sed "s/__VERSION__/${version}/g" > release-notes.md
+          set -euo pipefail
+          python3 tools/release-preflight.py notes --version "$VERSION" > release-notes.md
           echo "--- release notes ---"; head -40 release-notes.md
 
       - name: Create the release
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: release/*
-          name: ${{ steps.notes.outputs.title }}
+          name: ${{ needs.preflight.outputs.title }}
           # The body is the reviewed note and nothing else. GitHub's generated
           # notes are a commit list; a reader wants to know what the release
           # does, not how it was assembled.
           generate_release_notes: false
           body_path: release-notes.md
           # A tag with a pre-release suffix (1.0.0-rc.1) is not the latest release.
-          prerelease: ${{ steps.notes.outputs.prerelease == 'true' }}
+          prerelease: ${{ needs.preflight.outputs.prerelease == 'true' }}
