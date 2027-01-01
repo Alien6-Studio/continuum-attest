@@ -1,4 +1,4 @@
-# 1.0.2
+# 1.0.2 — Quiet Harbor
 
 Maintenance release. Commands, verdicts, exit codes and evidence formats are
 those of 1.0.1, and evidence signed by 1.0.1 still verifies.
