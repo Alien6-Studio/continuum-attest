@@ -277,13 +277,9 @@ impl Drop for InputSnapshot {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            for entry in walkdir::WalkDir::new(&self.root)
-                .follow_links(false)
-                .into_iter()
-                .flatten()
-            {
+            for entry in crate::hashing::walk(&self.root).into_iter().flatten() {
                 if entry.file_type().is_dir() {
-                    if let Ok(meta) = entry.metadata() {
+                    if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
                         let mode = meta.permissions().mode() | 0o700;
                         let _ = std::fs::set_permissions(
                             entry.path(),
@@ -470,8 +466,7 @@ impl InputGuard {
                     continue;
                 };
                 let paths: Vec<std::path::PathBuf> = if meta.is_dir() {
-                    walkdir::WalkDir::new(&root)
-                        .follow_links(false)
+                    crate::hashing::walk(&root)
                         .into_iter()
                         .filter_map(Result::ok)
                         .filter(|e| !e.file_type().is_symlink())

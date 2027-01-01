@@ -191,6 +191,18 @@ fn missing_path(step: &str, path: &Path, kind: ManifestKind) -> HashingError {
     }
 }
 
+/// Directories a walk keeps open at once.
+const MAX_OPEN_DIRECTORIES: usize = 10;
+
+/// Walk a directory tree without following links. The number of open
+/// directories is bounded, so a tree deeper than the process's limit on open
+/// files is still read to the end.
+pub(crate) fn walk(root: &Path) -> walkdir::WalkDir {
+    walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .max_open(MAX_OPEN_DIRECTORIES)
+}
+
 /// Add every file below a declared directory. Links are recorded, not
 /// followed.
 fn add_directory(
@@ -199,10 +211,7 @@ fn add_directory(
     declared: &[PathBuf],
     entries: &mut BTreeMap<String, String>,
 ) -> Result<(), HashingError> {
-    let walker = walkdir::WalkDir::new(directory)
-        .follow_links(false)
-        .sort_by_file_name();
-    for entry in walker {
+    for entry in walk(directory).sort_by_file_name() {
         let entry = entry.map_err(|e| HashingError::Io {
             path: e.path().unwrap_or(directory).to_path_buf(),
             source: e.into(),

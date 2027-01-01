@@ -154,7 +154,7 @@ created: "{}"
         let mut hasher = blake3::Hasher::new();
 
         // Simple directory hashing - can be improved
-        let entries = walkdir::WalkDir::new(path)
+        let entries = crate::hashing::walk(path)
             .sort_by_file_name()
             .into_iter()
             .filter_map(|e| e.ok())
