@@ -43,6 +43,8 @@ cargo install continuum-attest --version __VERSION__ --locked
   checked before anything is signed or published.
 - The whole release can be rehearsed from a branch with a temporary key. A
   rehearsal publishes nothing.
+- The optional copy of the receipts to Attest Enterprise is sent after the
+  GitHub Release exists, and cannot block it.
 
 ## Verify the download
 

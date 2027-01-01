@@ -44,7 +44,7 @@ gh workflow run release.yml --ref release/1.0.2
 | Receipt signature, timestamp and binding | temporary key | release key |
 | Checksums and notes | assembled | published |
 | GitHub provenance, Sigstore signatures, GitHub Release | no | yes |
-| Copy of the receipts to Attest Enterprise | no | yes |
+| Copy of the receipts to Attest Enterprise | no | if configured |
 
 The temporary key is trusted only by a store created for the run.
 `.attest/trust` refuses its receipts, and the rehearsal checks that it does.
@@ -90,6 +90,94 @@ branch cannot ask for the key.
 
 A prerelease stops after step 3: `publish-crate.yml` refuses it.
 
+`publish` ends with the optional [copy to Attest Enterprise](#attest-enterprise-copy).
+Its result changes nothing above.
+
 A version on crates.io cannot be replaced. If a run fails before the GitHub
 Release exists, fix the cause and rerun the failed jobs. If the sources must
 change after publication, release a new version.
+
+## Attest Enterprise copy
+
+Optional. Once the GitHub Release exists, the last step of `publish` can send
+its two receipts to an Attest Enterprise instance. A release neither waits for
+that instance nor fails because of it, and nobody needs it to verify a receipt.
+
+Three different things, which the report keeps apart:
+
+- **published**: the GitHub Release exists;
+- **accepted**: the instance received and recorded a receipt;
+- **approved**: a decision of an organization, which this process never reports.
+
+### Configure
+
+| GitHub setting | Kind | Value |
+| --- | --- | --- |
+| `ATTEST_ENTERPRISE_URL` | variable | `https://` address of the instance |
+| `ATTEST_ENTERPRISE_ORGANIZATION` | variable | organization identifier |
+| `ATTEST_ENTERPRISE_TOKEN` | secret | ingestion token |
+
+With none of them, the integration is disabled and nothing is contacted. With
+only some, nothing is sent and the report names the missing ones. Neither the
+values nor the content of an answer is printed.
+
+### What is sent
+
+The `attest-ci` and `release-artifacts` receipts, byte for byte as published.
+Each file must be the only one of its kind, match `SHA256SUMS`, and carry a
+signature and a timestamp. Otherwise it is withheld and reported.
+
+Each receipt is one `POST /api/v1/receipts`, labelled with the project, the tag
+and the workflow run. These labels are declared by the sender. The receipt's
+signature does not cover them.
+
+### When it fails
+
+Each receipt has its own result, in the run's summary and in annotations.
+
+| Answer | Behavior |
+| --- | --- |
+| 200 with a receipt identifier | accepted, also when it was already present |
+| 401, 403, other 4xx, redirect, refused certificate | no automatic retry |
+| 429, 500, 502, 503, 504, network error, timeout | three attempts at most, after 2 and 5 seconds |
+
+No attempt starts after four minutes, and GitHub stops the step after six.
+
+`UNCERTAIN` means that a receipt may have arrived without a confirmation, for
+example when the connection is cut after sending. The API documents that sending
+the same file again changes nothing, so a retry is safe. Delivery is therefore
+at least once, and never promised to be exactly once.
+
+### Simulate
+
+Checks a published release and shows the requests, without contacting Attest
+Enterprise or needing its settings:
+
+```console
+python3 tools/enterprise-receipts.py retry --tag v1.0.1 --dry-run
+```
+
+### Retry after an incident
+
+Never run the release workflow again for this. From a checkout, with `gh`
+signed in and Cosign 3 installed, export `ATTEST_ENTERPRISE_URL` and
+`ATTEST_ENTERPRISE_ORGANIZATION`, then read the token without leaving it in the
+shell history:
+
+```console
+read -rs ATTEST_ENTERPRISE_TOKEN && export ATTEST_ENTERPRISE_TOKEN
+python3 tools/enterprise-receipts.py retry --tag v1.0.2 --receipt release-artifacts
+unset ATTEST_ENTERPRISE_TOKEN
+```
+
+`--receipt` takes `attest-ci` or `release-artifacts`. Without it, both are sent.
+
+The command downloads the receipts from the GitHub Release. It believes
+`SHA256SUMS` only after Cosign has verified its Sigstore bundle against
+`release.yml`, the tag and the commit. No signing key is involved, and nothing
+is rebuilt or signed again. The identifier of the original run stays in the
+signed receipt; the retry declares no run of its own.
+
+Exit codes: 0 when everything was accepted or simulated, or when nothing is
+configured; 1 when a receipt is not confirmed; 2 on a usage error or an invalid
+configuration.

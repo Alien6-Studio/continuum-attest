@@ -112,6 +112,7 @@ fn a_branch_reaches_nothing_that_signs_or_publishes() {
                 "secrets.",
                 "secrets[",
                 "ATTEST_ENTERPRISE",
+                "enterprise-receipts",
                 "action-gh-release",
                 "attest-build-provenance",
                 "gh release",
@@ -183,6 +184,113 @@ fn every_release_job_waits_for_the_preflight() {
             "{name}"
         );
     }
+}
+
+/// The steps of a job that GitHub runs, and whether the job succeeds, when the
+/// step at `failing` fails. Valid for steps whose conditions call no status
+/// function: each then waits for the success of all the previous ones.
+fn run_steps(steps: &[Value], git_ref: &str, failing: Option<usize>) -> (Vec<usize>, bool) {
+    let mut ran = Vec::new();
+    let mut succeeds = true;
+    for (index, step) in steps.iter().enumerate() {
+        if !succeeds || !holds(step.get("if"), git_ref) {
+            continue;
+        }
+        ran.push(index);
+        let tolerated = step.get("continue-on-error") == Some(&Value::Bool(true));
+        if failing == Some(index) && !tolerated {
+            succeeds = false;
+        }
+    }
+    (ran, succeeds)
+}
+
+/// The copy for Attest Enterprise depends on the release, never the reverse.
+#[test]
+fn enterprise_receives_receipts_after_the_release_and_never_decides() {
+    let Some(release) = workflow("release.yml") else {
+        return;
+    };
+    let concerned = |value: &Value| {
+        let content = text(value);
+        content.contains("ATTEST_ENTERPRISE") || content.contains("enterprise-receipts")
+    };
+    for (name, job) in release["jobs"].as_mapping().expect("jobs") {
+        assert_eq!(concerned(job), name == "publish", "{name:?}");
+    }
+    assert!(
+        release.get("env").is_none(),
+        "settings shared with every job"
+    );
+
+    let publish = &release["jobs"]["publish"];
+    assert_eq!(
+        names(publish.get("needs")),
+        ["preflight", "build", "crate", "sign", "sbom", "adoption"]
+    );
+    assert_eq!(
+        writable(&release, publish),
+        ["contents", "id-token", "attestations"]
+    );
+    assert!(publish.get("continue-on-error").is_none());
+    assert!(!text(&publish["env"]).contains("ENTERPRISE"));
+
+    // The release is the last step that counts; the copy comes right after.
+    let steps = publish["steps"].as_sequence().expect("steps");
+    let [.., create, send] = steps.as_slice() else {
+        panic!("too few steps");
+    };
+    assert_eq!(steps.iter().filter(|step| concerned(step)).count(), 1);
+    assert!(concerned(send), "the copy is not the last step");
+    assert!(create["uses"]
+        .as_str()
+        .expect("an action")
+        .starts_with("softprops/action-gh-release@"));
+    for step in &steps[..steps.len() - 1] {
+        assert!(step.get("continue-on-error").is_none(), "{}", text(step));
+    }
+
+    // `holds` refuses always(), failure() and cancelled(): without them, GitHub
+    // skips a step once an earlier one failed or the run was cancelled.
+    assert!(holds(send.get("if"), "refs/tags/v1.0.2"));
+    for git_ref in BRANCHES {
+        assert!(!holds(send.get("if"), git_ref), "{git_ref}");
+    }
+    assert_eq!(send["continue-on-error"], Value::Bool(true));
+    let minutes = send["timeout-minutes"].as_u64().expect("a time limit");
+    assert!((1..=10).contains(&minutes), "{minutes}");
+
+    // Whatever fails up to the creation of the release, nothing is sent; when
+    // only the copy fails, the publication succeeds.
+    let last = steps.len() - 1;
+    let all: Vec<usize> = (0..steps.len()).collect();
+    for failing in 0..last {
+        let (ran, succeeds) = run_steps(steps, "refs/tags/v1.0.2", Some(failing));
+        assert!(!succeeds && !ran.contains(&last), "step {failing}");
+    }
+    for failing in [None, Some(last)] {
+        assert_eq!(
+            run_steps(steps, "refs/tags/v1.0.2", failing),
+            (all.clone(), true)
+        );
+    }
+
+    // The token is in this step's environment and nowhere else, and the step
+    // knows the release from the step that created it.
+    let uses = |value: &Value| {
+        text(value)
+            .matches("secrets.ATTEST_ENTERPRISE_TOKEN")
+            .count()
+    };
+    assert_eq!((uses(&release), uses(&send["env"])), (1, 1));
+    assert_eq!(create["id"], Value::from("release"));
+    assert_eq!(
+        send["env"]["RELEASE_URL"],
+        Value::from("${{ steps.release.outputs.url }}")
+    );
+    let script = send["run"].as_str().expect("a script");
+    assert!(!script.contains("${{"), "{script}");
+    assert!(!script.contains("TOKEN"), "{script}");
 }
 
 /// crates.io: only a tag is checked out, and it is checked before any step
