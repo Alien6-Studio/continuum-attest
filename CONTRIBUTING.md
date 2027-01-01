@@ -76,7 +76,9 @@ Three more run in CI:
   tagged release can reach, so no pull request, from a fork or not, can sign
   anything. A release signs the same way, in a job of its own: the job that
   runs project commands holds no key, and the job that holds the key runs
-  `attest sign` on receipts it did not produce.
+  `attest sign` on receipts it did not produce. The
+  [release process](docs/release-process.md) describes both, and how to
+  rehearse a release from a branch with a temporary key.
 
 ## Things that will get a PR sent back
 
