@@ -16,6 +16,7 @@ import os
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -40,6 +41,15 @@ ORGANIZATION = "canary-organization"
 CONTENT = {name: f"pipeline: {name}\r\nsignature: c2ln\r\ntimestamp_token: dG9r\r\nnote: ".encode() + b"\xff\xfe"
            for name in FILES}
 SECRET_BODY = b'{"error":"canary-answer"}'
+
+
+RETRY = f"python3 tools/enterprise-receipts.py retry --tag {TAG}"
+INVESTIGATE = "an investigation of the published files is necessary"
+
+
+def commands(text):
+    """The retry commands a report gives, whole lines only."""
+    return [line.strip() for line in text.splitlines() if line.strip().startswith("python3 ")]
 
 
 def received(duplicate=False):
@@ -154,7 +164,8 @@ class Fixture(unittest.TestCase):
             except SystemExit as stop:
                 code = stop.code
         self.summary = summary.read_text(encoding="utf-8") if summary.exists() else ""
-        shown = output.getvalue() + self.summary
+        self.console = output.getvalue()
+        shown = self.console + self.summary
         for secret in (CANARY, ORGANIZATION, "Bearer", "canary-answer", "enterprise.invalid", "c2ln"):
             self.assertNotIn(secret, shown)
         return code, shown
@@ -370,6 +381,143 @@ class Delivery(Fixture):
         self.assertIn("HTTP 503, service unavailable, time limit reached (1 attempt)", shown)
 
 
+class Answers(Fixture):
+    """Only an answer in the contract's form confirms a receipt."""
+
+    def outcome(self, body):
+        self.serve(*[(200, body)] * 3)
+        code, shown = self.send("--receipt", CI)
+        return code, len(self.server.requests), shown
+
+    def test_the_contract_is_accepted(self):
+        identifier = "0123456789abcdef" * 4
+        for answer, detail in (({"id": identifier}, "received"),
+                               ({"id": identifier, "duplicate": False}, "received"),
+                               ({"id": identifier, "duplicate": True, "other": [1]}, "already present")):
+            with self.subTest(answer):
+                code, requests, shown = self.outcome(json.dumps(answer).encode())
+                self.assertEqual((code, requests), (0, 1))
+                self.assertIn(f"{CI}: Accepted, {detail} (1 attempt)", shown)
+
+    def test_nothing_else_confirms_and_nothing_is_converted(self):
+        valid = "a" * 64
+        cases = {"integer id": {"id": int("1" * 64)}, "null id": {"id": None}, "missing id": {"duplicate": True},
+                 "short id": {"id": valid[1:]}, "long id": {"id": valid + "a"}, "other characters": {"id": "g" * 64},
+                 "capitals": {"id": "A" * 64}, "final newline": {"id": valid + "\n"}, "list id": {"id": [valid]},
+                 "text duplicate": {"id": valid, "duplicate": "true"},
+                 "integer duplicate": {"id": valid, "duplicate": 1},
+                 "zero duplicate": {"id": valid, "duplicate": 0}, "null duplicate": {"id": valid, "duplicate": None},
+                 "list": [{"id": valid}], "text": valid, "null": None, "number": 1}
+        for name, answer in cases.items():
+            with self.subTest(name):
+                code, requests, shown = self.outcome(json.dumps(answer).encode())
+                self.assertEqual((code, requests), (1, 3))
+                self.expect_status(shown, "UNCERTAIN")
+                self.assertIn(f"{CI}: Uncertain, HTTP 200 without a receipt id or outside the contract", shown)
+                self.assertNotIn(valid[1:], shown)
+                self.assertNotIn("1" * 64, shown)
+
+
+class NextSteps(Fixture):
+    """The console and the summary recommend the same thing, and no more."""
+
+    def expect_commands(self, *expected):
+        self.assertEqual(commands(self.console), list(expected))
+        self.assertEqual(commands(self.summary), list(expected))
+
+    def expect_text(self, text):
+        self.assertIn(text, self.console)
+        self.assertIn(text, self.summary)
+
+    def deliver(self, *answers, code=1, status="PARTIAL", extra=()):
+        self.serve(*answers)
+        observed, shown = self.send(*extra)
+        self.assertEqual(observed, code)
+        self.expect_status(shown, status)
+
+    def test_accepted_and_refused(self):
+        refusal = (422, SECRET_BODY)
+        for answers, name in (((refusal, received()), CI), ((received(), refusal), ARTIFACTS)):
+            with self.subTest(name):
+                self.deliver(*answers)
+                self.expect_commands(f"{RETRY} --receipt {name}")
+                self.expect_text(f"{name}: It was not accepted. The same request would be refused again")
+
+    def test_accepted_and_unavailable(self):
+        self.deliver(received(), *[(503, SECRET_BODY)] * 3)
+        self.expect_commands(f"{RETRY} --receipt {ARTIFACTS}")
+        self.expect_text(f"{ARTIFACTS}: It was not accepted. It can be sent again once the instance answers normally")
+
+    def test_accepted_and_uncertain(self):
+        self.deliver(received(), "cut", "cut", "cut", status="UNCERTAIN")
+        self.expect_commands(f"{RETRY} --receipt {ARTIFACTS}")
+        self.expect_text(f"{ARTIFACTS}: It may have arrived, without a confirmation. It can be sent again once")
+
+    def test_uncertain_then_a_refused_token(self):
+        self.deliver("cut", (401, SECRET_BODY), received(), status="UNCERTAIN")
+        self.expect_commands(f"{RETRY} --receipt {CI}")
+        self.expect_text(f"{CI}: It may have arrived, without a confirmation. Correct the configuration first")
+
+    def test_accepted_and_withheld(self):
+        (self.release / FILES[CI]).write_bytes(CONTENT[CI] + b"changed")
+        self.deliver(received())
+        self.expect_commands()
+        self.expect_text(f"{CI}: It was not sent. Do not send it again: {INVESTIGATE}")
+
+    def test_withheld_and_unavailable(self):
+        (self.release / FILES[CI]).write_bytes(CONTENT[CI] + b"changed")
+        self.deliver(*[(503, SECRET_BODY)] * 3, status="FAILED")
+        self.expect_commands(f"{RETRY} --receipt {ARTIFACTS}")
+        self.expect_text(f"{CI}: It was not sent. Do not send it again")
+
+    def test_an_unexpected_receipt_is_never_in_a_command(self):
+        (self.release / "receipt_x_other.yaml").write_bytes(b"x")
+        self.write_sums()
+        self.deliver(received(), received())
+        self.expect_commands()
+        self.expect_text(INVESTIGATE)
+
+    def test_two_refused_for_the_same_reason_share_one_command(self):
+        for status, text in ((503, "once the instance answers normally"), (401, "Correct the configuration first"),
+                             (403, "Correct the configuration first"), (302, "Correct the configuration first")):
+            with self.subTest(status):
+                self.deliver(*[(status, SECRET_BODY)] * 6, status="FAILED")
+                self.expect_commands(RETRY)
+                self.expect_text(f"{CI}, {ARTIFACTS}: It was not accepted.")
+                self.expect_text(text)
+
+    def test_two_refused_for_different_reasons(self):
+        self.deliver((401, SECRET_BODY), *[(503, SECRET_BODY)] * 3, status="FAILED")
+        self.expect_commands(f"{RETRY} --receipt {CI}", f"{RETRY} --receipt {ARTIFACTS}")
+
+    def test_two_accepted_need_nothing(self):
+        self.deliver(received(), received(duplicate=True), code=0, status="SUCCESS")
+        self.expect_commands()
+        self.assertNotIn("Next steps", self.console + self.summary)
+
+    def test_a_run_limited_to_one_receipt_stays_limited(self):
+        self.deliver(*[(503, SECRET_BODY)] * 3, status="FAILED", extra=("--receipt", CI))
+        self.expect_commands(f"{RETRY} --receipt {CI}")
+
+    def test_an_invalid_configuration_is_corrected_first(self):
+        for extra, command in (((), RETRY), (("--receipt", CI), f"{RETRY} --receipt {CI}")):
+            with self.subTest(extra):
+                self.configure(**{tool.BEARER: ""})
+                self.assertEqual(self.send(*extra)[0], 2)
+                self.expect_commands(command)
+                self.expect_text("Nothing was sent. Correct the configuration first")
+
+    def test_an_unverified_release_gets_no_command(self):
+        self.serve()
+        self.assertEqual(self.send(url="")[0], 1)
+        self.expect_commands()
+        self.expect_text("the published release is not verified")
+
+    def test_nothing_configured_needs_nothing(self):
+        self.assertEqual(self.send()[0], 0)
+        self.assertNotIn("Next steps", self.console + self.summary)
+
+
 class Integrity(Fixture):
     def withheld(self, expected, sent=(ARTIFACTS,)):
         """attest-ci stays here; the other receipt still leaves."""
@@ -510,6 +658,7 @@ class Retry(Fixture):
         super().setUp()
         self.view = {"tagName": TAG, "isDraft": False, "url": PAGE}
         self.fail = ""
+        self.raw_view, self.commit = None, SHA + "\n"
         self.commands, self.environments = [], []
         self.replace(tool.subprocess, "run", self.execute)
 
@@ -520,9 +669,9 @@ class Retry(Fixture):
             return subprocess.CompletedProcess(command, 1, "", "refused")
         output = ""
         if "view" in command:
-            output = json.dumps(self.view)
+            output = json.dumps(self.view) if self.raw_view is None else self.raw_view
         elif "api" in command:
-            output = SHA + "\n"
+            output = self.commit
         elif "download" in command:
             target = Path(command[command.index("--dir") + 1])
             for path in self.release.iterdir():
@@ -575,6 +724,57 @@ class Retry(Fixture):
         self.assertEqual((code, self.server.requests, len(self.commands)), (1, [], 1))
         self.assertIn("published tag", shown)
 
+    def expect_unverified(self, diagnostic, calls):
+        """Readable, without a trace, and before any download."""
+        for extra in ((), ("--dry-run",)):
+            self.serve()
+            self.commands.clear()
+            code, shown = self.retry(*extra)
+            self.assertEqual((code, self.server.requests, len(self.commands)), (1, [], calls))
+            self.assertIn("Enterprise delivery: FAILED\n", shown)
+            self.assertIn(f"Reason: {diagnostic}", shown)
+            self.assertNotIn("Traceback", shown)
+            self.assertEqual(commands(shown), [])
+
+    def test_an_unreadable_release_view(self):
+        for raw in ("", "\n", '{"tagName": "v1', "not JSON", "[]", json.dumps([self.view]), "null", '"text"', "1",
+                    "[" * 100_000):
+            with self.subTest(raw[:20]):
+                self.raw_view = raw
+                self.expect_unverified("gh release view: expected a JSON object", 1)
+
+    def test_an_incomplete_or_mistyped_release_view(self):
+        complete = dict(self.view)
+        for name, values in (("tagName", (None, 1, [TAG])), ("isDraft", (None, 0, 1, "false", "")),
+                             ("url", (None, 1, {"href": PAGE}))):
+            diagnostic = f"gh release view: expected {name} to be"
+            with self.subTest(name, value="missing"):
+                self.view = {key: value for key, value in complete.items() if key != name}
+                self.expect_unverified(diagnostic, 1)
+            for value in values:
+                with self.subTest(name, value=value):
+                    self.view = {**complete, name: value}
+                    self.expect_unverified(diagnostic, 1)
+        self.view = {}
+        self.expect_unverified("gh release view: expected tagName", 1)
+
+    def test_another_release_than_the_one_asked(self):
+        self.view["tagName"] = "v1.0.1"
+        self.expect_unverified("published tag", 1)
+        self.view.update(tagName=TAG, url=PAGE.replace("1.0.2", "1.0.1"))
+        self.expect_unverified(f"GitHub Release {TAG}: no published release was announced", 2)
+
+    def test_an_invalid_source_commit(self):
+        for commit in ("", "null\n", SHA[1:], SHA.upper(), f"{SHA}\n{SHA}\n", '{"sha": ""}'):
+            with self.subTest(commit):
+                self.commit = commit
+                self.expect_unverified("commit: expected 40 hexadecimal digits", 2)
+
+    def test_the_report_of_a_retry_names_the_receipt_left(self):
+        self.serve(received(), *[(503, SECRET_BODY)] * 3)
+        self.assertEqual(self.retry()[0], 1)
+        self.assertEqual(commands(self.console), [f"{RETRY} --receipt {ARTIFACTS}"])
+
     def test_a_simulation_checks_the_release_without_any_setting(self):
         self.serve()
         self.settings = {}
@@ -601,6 +801,13 @@ class Retry(Fixture):
         code, shown = self.retry("--dry-run")
         self.assertEqual(code, 1)
         self.assertIn("gh: could not run (FileNotFoundError)", shown)
+
+
+class Programs(unittest.TestCase):
+    def test_output_that_is_not_text_does_not_raise(self):
+        script = "import sys; sys.stdout.buffer.write(bytes([255, 254]))"
+        with self.assertRaisesRegex(tool.Inconsistent, "expected a JSON object"):
+            tool.read_view(tool.tool(sys.executable, "-c", script))
 
 
 if __name__ == "__main__":

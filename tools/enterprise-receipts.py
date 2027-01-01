@@ -76,8 +76,16 @@ INVALID, UNKNOWN, SIMULATION = "INVALID_CONFIGURATION", "UNCERTAIN", "SIMULATION
 
 AFTER_SETTINGS = "yes, once the configuration is corrected"
 SAFE_REPEAT = "yes, the endpoint keeps one copy of a file"
-SAME_BYTES = "no, the same bytes would be refused again"
+SAME_BYTES = "not before the cause of the refusal is corrected"
 NOT_PUBLISHABLE = "no, examine the published files first"
+# What a person does next, for each of the above.
+NEXT_STEP = {
+    SAFE_REPEAT: "It can be sent again once the instance answers normally: the endpoint keeps one copy of a file.",
+    AFTER_SETTINGS: "Correct the configuration first (address, certificate, organization, token or its rights), "
+                    "then send it again.",
+    SAME_BYTES: "The same request would be refused again: find and correct the cause first, then send it again.",
+    NOT_PUBLISHABLE: "Do not send it again: an investigation of the published files is necessary.",
+}
 
 HEADER_VALUE = re.compile(r"[\x21-\x7e]+")
 DIGEST_LINE = re.compile(r"([0-9a-f]{64}) {2}([^/\\\s]+)")
@@ -256,22 +264,27 @@ STATUSES = {
 
 
 def read_answer(body):
-    """The contract's 200: {"id": "<64 hex>", "duplicate": <bool>, ...}"""
+    """The contract's 200: {"id": "<64 hex>", "duplicate": <bool>, ...}
+
+    None for anything else. Types are checked, never converted. `duplicate` is
+    documented for a file sent again only, so its absence is not an error."""
     try:
         answer = json.loads(body)
     except (ValueError, RecursionError):
         return None
-    if isinstance(answer, dict) and RECEIPT_ID.fullmatch(str(answer.get("id"))):
-        return answer
-    return None
+    if not isinstance(answer, dict) or not isinstance(answer.get("duplicate", False), bool):
+        return None
+    identifier = answer.get("id")
+    return answer if isinstance(identifier, str) and RECEIPT_ID.fullmatch(identifier) else None
 
 
 def classify(status, body):
     if status == 200:
         answer = read_answer(body)
         if answer is None:
-            return Outcome(UNCERTAIN, f"HTTP 200 without a receipt id, check {URL}", True, SAFE_REPEAT)
-        detail = "already present" if answer.get("duplicate") is True else "received"
+            return Outcome(UNCERTAIN, f"HTTP 200 without a receipt id or outside the contract, check {URL}",
+                           True, SAFE_REPEAT)
+        detail = "already present" if answer.get("duplicate") else "received"
         return Outcome(ACCEPTED, detail, False, "not needed")
     if status in STATUSES:
         return STATUSES[status]
@@ -418,8 +431,8 @@ def tool(*command):
     """Runs gh or cosign, which have no use for the Enterprise settings."""
     environment = {key: value for key, value in os.environ.items() if key not in PARAMETERS}
     try:
-        result = subprocess.run(command, capture_output=True, text=True, check=False,
-                                env=environment, timeout=TOOL_SECONDS)
+        result = subprocess.run(command, capture_output=True, check=False, encoding="utf-8",
+                                errors="replace", env=environment, timeout=TOOL_SECONDS)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Inconsistent(f"{command[0]}: could not run ({type(error).__name__})") from None
     if result.returncode:
@@ -427,9 +440,24 @@ def tool(*command):
     return result.stdout
 
 
+def read_view(text):
+    """What `gh release view` answered, with the type of each field checked."""
+    try:
+        view = json.loads(text)
+    except (ValueError, RecursionError):
+        view = None
+    if not isinstance(view, dict):
+        raise Inconsistent("gh release view: expected a JSON object")
+    for name, kind, expected in (("tagName", str, "a string"), ("isDraft", bool, "true or false"),
+                                 ("url", str, "a string")):
+        if not isinstance(view.get(name), kind):
+            raise Inconsistent(f"gh release view: expected {name} to be {expected}")
+    return view
+
+
 def fetch_release(tag, directory):
     """Download the published evidence and authenticate its checksums."""
-    view = json.loads(tool("gh", "release", "view", tag, "--repo", REPOSITORY, "--json", "tagName,isDraft,url"))
+    view = read_view(tool("gh", "release", "view", tag, "--repo", REPOSITORY, "--json", "tagName,isDraft,url"))
     preflight.expect("published tag", (tag, False), (view["tagName"], view["isDraft"]))
     commit = tool("gh", "api", f"repos/{REPOSITORY}/commits/refs/tags/{tag}", "--jq", ".sha").strip()
     release = published(Release(tag, preflight.checked_commit(commit), REPOSITORY), view["url"])
@@ -459,9 +487,36 @@ class Report:
         return [result for result in self.results if result.state not in (ACCEPTED, PLANNED)]
 
 
-def retry_command(report, name=None):
-    selection = f" --receipt {name}" if name in preflight.RECEIPTS else ""
+def retry_command(report, names):
+    """Names the receipts to send, unless that is all of them."""
+    everything = set(names) == set(preflight.RECEIPTS)
+    selection = "" if everything else "".join(f" --receipt {name}" for name in names)
     return f"python3 tools/enterprise-receipts.py retry --tag {report.release.tag}{selection}"
+
+
+def situation(result):
+    if result.state == UNCERTAIN:
+        return "It may have arrived, without a confirmation."
+    return "It was not sent." if result.state in (WITHHELD, NOT_SENT) else "It was not accepted."
+
+
+def advice(report):
+    """(what, command or "") for each situation. An accepted receipt is never
+    in a command, and files that failed a check come without one."""
+    if report.status == INVALID:
+        yield ("Nothing was sent. Correct the configuration first, then send:", retry_command(report, report.names))
+    elif report.problem and report.status != DISABLED:
+        yield ("Nothing was sent, and the published release is not verified. Resolve the reason above first; "
+               "if a check failed, an investigation of the published files is necessary.", "")
+    groups = {}
+    for result in report.failed():
+        groups.setdefault((situation(result), result.retry), []).append(result.name)
+    for (observed, retry), names in groups.items():
+        command = "" if retry == NOT_PUBLISHABLE else retry_command(report, names)
+        yield f"{', '.join(names)}: {observed} {NEXT_STEP[retry]}", command
+
+
+CHECKOUT = "The commands run from a checkout, with the three ATTEST_ENTERPRISE_* variables set."
 
 
 def facts(report):
@@ -486,6 +541,13 @@ def as_text(report):
     lines = [f"Attest Enterprise: release {report.release.tag}"]
     lines += [f"  {key}: {value}" for key, value in facts(report)]
     lines += [f"  {line(result)}" for result in report.results]
+    steps = list(advice(report))
+    if steps:
+        lines += ["", "Next steps (the GitHub Release itself is unchanged):"]
+    for text, command in steps:
+        lines += [f"  {text}"] + [f"    {command}"] * bool(command)
+    if any(command for _, command in steps):
+        lines.append(f"  {CHECKOUT}")
     return "\n".join(lines)
 
 
@@ -500,9 +562,13 @@ def as_markdown(report):
         lines += ["", "| Receipt | Result | Detail | Attempts | Can be sent again |",
                   "| --- | --- | --- | --- | --- |"]
         lines += [f"| {r.name} | {r.state} | {cell(r.detail)} | {r.attempts} | {r.retry} |" for r in report.results]
-    if report.status not in (DISABLED, SUCCESS, SIMULATION):
-        lines += ["", "The GitHub Release is not affected. From a checkout, with the three",
-                  f"`ATTEST_ENTERPRISE_*` variables set: `{retry_command(report)}`"]
+    steps = list(advice(report))
+    if steps:
+        lines += ["", "### Next steps", "", "The GitHub Release itself is unchanged."]
+    for text, command in steps:
+        lines += ["", text] + ["", "```console", command, "```"] * bool(command)
+    if any(command for _, command in steps):
+        lines += ["", CHECKOUT.replace("ATTEST_ENTERPRISE_*", "`ATTEST_ENTERPRISE_*`")]
     lines += ["", "Accepted means that the instance received and recorded the receipt. It is",
               "not an organization's approval of this version.", ""]
     return "\n".join(lines)

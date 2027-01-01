@@ -148,6 +148,12 @@ example when the connection is cut after sending. The API documents that sending
 the same file again changes nothing, so a retry is safe. Delivery is therefore
 at least once, and never promised to be exactly once.
 
+The report ends with the next step for each receipt that was not accepted, and
+with a command limited to those receipts. It gives no command when a file failed
+a check, such as a wrong digest or a missing signature: investigate the published
+files first. After a refused token, address or certificate, correct the
+configuration before the retry.
+
 ### Simulate
 
 Checks a published release and shows the requests, without contacting Attest
