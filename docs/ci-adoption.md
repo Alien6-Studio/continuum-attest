@@ -6,12 +6,13 @@ that receipt. Set `identity: true` to also attach a Sigstore bundle identifying
 the CI workflow. A recipient verifies the resulting `release.attest.tar.zst`
 on another machine with its own trust configuration and no network.
 
-The producer needs Attest 1.0.1 or newer, Linux x86_64, Python 3, Bash, curl, tar and
-sha256sum. Identity signing also needs a separately installed, pinned Cosign 3
-binary and network access to its signing services. The integrations download
-the Attest tarball and install it only after checking the supplied SHA-256.
-Use the version and digest of the release you reviewed, or a verified internal
-release mirror. Replace every `<...>` placeholder before using an example.
+The producer needs Attest 1.0.1 or newer, Linux x86_64, Python 3 and curl, plus
+Bash for the GitHub action. Identity signing also needs a separately installed,
+pinned Cosign 3 binary and network access to its signing services. The
+integrations install Attest only after checking the archive's SHA-256 and the
+version the executable reports: see
+[installing and updating](#installing-and-updating-attest-in-a-pipeline).
+Replace every `<...>` placeholder before using an example.
 The complete-evidence contract and separate `attest timestamp` phase exist
 since 0.3.1, but versions before 1.0.1 are affected by
 [GHSA-qmfj-h6r6-9vqg](https://github.com/Alien6-Studio/continuum-attest/security/advisories/GHSA-qmfj-h6r6-9vqg).
@@ -187,6 +188,106 @@ provision the matching trust roots. The provided component does not automate
 that private-service setup. A local-key-only job (`identity: false`) works on
 private GitLab without Cosign or a signing-service connection; an
 identity-required recipient will refuse its evidence.
+
+## Installing and updating Attest in a pipeline
+
+Two pins are independent:
+
+- The commit SHA after `@` selects the integration: the action or component.
+- `version` and `sha256` select the Attest release it installs. `sha256` is the
+  digest of the archive `attest-v<VERSION>-linux-x86_64.tar.gz`, not of the
+  executable inside it.
+
+Before your command starts, the integration downloads that archive over HTTPS,
+checks its SHA-256, extracts `attest` into a new directory and runs
+`attest --version` from there. The answer must be exactly `attest <VERSION>`.
+A correct digest pinned with the wrong `version` is therefore refused. An
+Attest already present on the runner is never used instead.
+
+An installation failure stops the job with exit code 2 before the build, even
+with `evidence-policy: optional`.
+
+### Obtain the digest and update
+
+On a trusted machine, download the archive of the chosen
+[release](https://github.com/Alien6-Studio/continuum-attest/releases),
+authenticate it, then compute its digest:
+
+```sh
+VERSION=1.0.1
+ARCHIVE="attest-v${VERSION}-linux-x86_64.tar.gz"
+gh release download "v${VERSION}" --repo Alien6-Studio/continuum-attest --pattern "$ARCHIVE"
+gh attestation verify "$ARCHIVE" --repo Alien6-Studio/continuum-attest \
+  --signer-workflow Alien6-Studio/continuum-attest/.github/workflows/release.yml \
+  --source-ref "refs/tags/v${VERSION}"
+sha256sum "$ARCHIVE"
+```
+
+Change `version` and `sha256` together, in the same reviewed commit. Update the
+integration's commit SHA separately, after reviewing its changes.
+
+### Use an internal HTTPS mirror
+
+Copy the authenticated archive, unchanged, to this path under the mirror root:
+
+```text
+<base-url>/v<VERSION>/attest-v<VERSION>-linux-x86_64.tar.gz
+```
+
+Then set `base-url`. The digest stays that of the official archive. For GitHub
+Actions:
+
+```yaml
+- uses: Alien6-Studio/continuum-attest/ci-templates/github/attest-action@<AUDITED_COMMIT_SHA>
+  with:
+    version: '1.0.1'
+    sha256: '<PINNED_LINUX_X86_64_TARBALL_SHA256>'
+    base-url: 'https://downloads.example.test/attest'
+    step-name: build
+    outputs: 'target/release/my-service'
+    command: 'cargo build --release --locked'
+    key: '<RELEASE_KEY_ID>'
+```
+
+For GitLab CI:
+
+```yaml
+include:
+  - component: $CI_SERVER_FQDN/continuum-ms/continuum-attest/attest@<AUDITED_COMMIT_SHA>
+    inputs:
+      image: '<YOUR_BUILD_IMAGE>@sha256:<PINNED_IMAGE_DIGEST>'
+      version: '1.0.1'
+      sha256: '<PINNED_LINUX_X86_64_TARBALL_SHA256>'
+      base-url: 'https://downloads.example.test/attest'
+      step-name: build
+      outputs: 'target/release/my-service'
+      command: 'cargo build --release --locked'
+      key: '<RELEASE_KEY_ID>'
+```
+
+This mirror only serves the Attest archive. Mirroring this repository on your
+GitLab instance, so that the component can be included, is a separate need:
+neither replaces the other.
+
+The mirror must answer without authentication: the integration sends it no
+credential or job token. Every redirect must also use HTTPS. For a private
+certificate authority, add it to the image or runner, or set `CURL_CA_BUNDLE`.
+curl configuration files are ignored; proxy variables such as `HTTPS_PROXY`
+are honored.
+
+### Resolve an installation error
+
+| Message after `Attest installation failed:` | What to check |
+| --- | --- |
+| `unsupported platform` | The job must run on Linux x86_64. |
+| `invalid version` | Use an exact release such as `1.0.1`, without `v` or `latest`. |
+| `invalid archive digest` | `sha256` must be 64 hexadecimal digits. |
+| `invalid release URL` | `base-url` must use HTTPS, without credentials, query string or fragment. |
+| `download failed` | The curl exit code is shown: check the release path, network, proxy and certificate authority. |
+| `archive SHA-256 mismatch` | The mirror serves another file, or the pin is wrong. Authenticate the official archive again; do not copy the digest of the received file. |
+| `invalid archive`, `missing executable` | The pinned file is not an official Attest archive. |
+| `executable version check failed` | The program did not start, failed, or is not Attest. |
+| `version mismatch` | `version` and `sha256` belong to different releases. Update them together. |
 
 ## Recipient: verify without the producer's workspace
 

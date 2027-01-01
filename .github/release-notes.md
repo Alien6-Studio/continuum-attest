@@ -22,6 +22,9 @@ cargo install continuum-attest --version __VERSION__ --locked
 - In GitHub Actions and GitLab CI, `run` warns on stderr when Git cannot
   establish the source commit or origin, and says what to check. Receipts and
   exit codes do not change.
+- The GitHub action and GitLab component check that the installed executable
+  reports the requested version, not only the archive's SHA-256. A mismatch
+  stops the job before the build.
 - Dependencies are updated. Hashes and evidence do not change.
 
 ## Example

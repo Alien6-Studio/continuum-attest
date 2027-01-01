@@ -4,10 +4,10 @@ description: "Wrap an existing build, sign its receipt and publish offline relea
 
 inputs:
   version:
-    description: "attest release version without v (0.3.1 or newer for the full evidence contract)"
+    description: "Exact release without v; 1.0.1 or newer is recommended, older releases remain installable. Must match the installed binary"
     required: true
   sha256:
-    description: "Pinned SHA-256 of attest-vVERSION-linux-x86_64.tar.gz"
+    description: "Pinned SHA-256 of the archive attest-vVERSION-linux-x86_64.tar.gz, not of the executable"
     required: true
   step-name:
     description: "Step name recorded in the receipt"
@@ -49,7 +49,7 @@ inputs:
     description: "Additional wrap flags, shell-quoted if needed; signing is performed after the build"
     default: ""
   base-url:
-    description: "HTTPS release store or internal mirror"
+    description: "HTTPS root of the release store or internal mirror, holding vVERSION/attest-vVERSION-linux-x86_64.tar.gz"
     default: "https://github.com/Alien6-Studio/continuum-attest/releases/download"
 
 outputs:
@@ -117,15 +117,8 @@ runs:
         ATTEST_BASE_URL: ${{ inputs.base-url }}
       run: |
         set -euo pipefail
-        [[ "$(uname -s)/$(uname -m)" == "Linux/x86_64" ]] || { echo 'attest action requires Linux x86_64' >&2; exit 2; }
-        [[ "$ATTEST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || exit 2
-        [[ "$ATTEST_SHA256" =~ ^[a-fA-F0-9]{64}$ ]] || exit 2
         install_dir="$(mktemp -d "$RUNNER_TEMP/attest-bin.XXXXXX")"
-        package="attest-v${ATTEST_VERSION}-linux-x86_64.tar.gz"
-        curl --proto '=https' --proto-redir '=https' --location --tlsv1.2 -fsSLo "$install_dir/$package" "${ATTEST_BASE_URL}/v${ATTEST_VERSION}/${package}"
-        (cd "$install_dir" && printf '%s  %s\n' "$ATTEST_SHA256" "$package" | sha256sum -c -)
-        tar -xzf "$install_dir/$package" -C "$install_dir" attest
-        chmod +x "$install_dir/attest"
+        python3 -I "$GITHUB_ACTION_PATH/install.py" "$install_dir"
         echo "$install_dir" >> "$GITHUB_PATH"
 
     - name: Build and produce evidence
