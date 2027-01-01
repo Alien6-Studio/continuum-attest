@@ -19,6 +19,7 @@ cargo install continuum-attest --version __VERSION__ --locked
   A refused signature or timestamp no longer leaves them on disk.
 - The command line and the pipeline runner are split into smaller steps, with
   more tests. Order, messages and outcomes do not change.
+- Dependencies are updated. Hashes and evidence do not change.
 
 ## Example
 
