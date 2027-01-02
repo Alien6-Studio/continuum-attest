@@ -292,7 +292,13 @@ fn a_workspace_is_read_and_its_step_is_not_run() {
     assert!(report["other"].is_null() && report["provenance"].is_null());
 
     bench.write("left/src/a.txt", "edited\n");
-    // Moved, not deleted: `cp` copied the protection of the inputs with them.
+    // `cp` copied the protection of the inputs: macOS 15 refuses to move such a
+    // directory.
+    let chmod = std::process::Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(bench.path("left/out"))
+        .status();
+    assert!(chmod.unwrap().success());
     std::fs::rename(bench.path("left/out"), bench.path("left/moved")).unwrap();
     let (code, report) = bench.diff(&[&receipt[..], &manifest].concat());
     assert_eq!(code, 1);
