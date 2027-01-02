@@ -5,10 +5,9 @@ release, and let its recipient inspect that evidence with a local tool.
 The next steps focus on the handoff between those two people: what to trust,
 what to distribute, and what a successful verification actually establishes.
 
-This is the proposed development order for the open-source CLI and formats.
-0.1 and 0.2 established the foundation and shareable trust. 0.3 adds
-adoption in existing CI; the release workflow checks the handoff before
-publication. Later milestones describe planned work.
+This is the development order of the open-source CLI and formats. Milestones
+0.1 to 1.0 have been released; each keeps the scope and completion criterion
+it was planned with. The last section lists candidates.
 There are no target dates. Each milestone has a completion criterion, and
 security fixes can ship independently of this sequence.
 
@@ -97,10 +96,10 @@ Local key-based signing remains available for disconnected producers.
 
 ## 0.4 — Glass Ocean: externally recorded evidence
 
-**Status: implemented.** The [publication contract](docs/specifications/attest-publication-v1.md)
-defines disclosure, independent log trust and the acceptance cases before
-implementation. [PR #83](https://github.com/Alien6-Studio/continuum-attest/pull/83)
-tracks the implementation and release qualification.
+**Status: released in 0.4.0 on 2026-11-02.** The [publication contract](docs/specifications/attest-publication-v1.md)
+defines disclosure, independent log trust and the acceptance cases.
+[PR #83](https://github.com/Alien6-Studio/continuum-attest/pull/83) records
+the implementation and release qualification.
 
 **Outcome:** a recipient can check that a receipt's causal root was included
 in an external append-only log.
@@ -124,6 +123,11 @@ is available. Document the remaining limits: inclusion alone cannot expose
 every withheld receipt or detect split views without external comparison.
 
 ## 1.0 — Distant Bloom: a stable verification contract
+
+**Status: released in 1.0.0 on 2026-12-01.** This repository links no public
+result for two of the criteria below: the independent verifier implementation
+and the external security review. See the
+[review record](docs/security-review.md).
 
 **Outcome:** recipients can retain evidence and continue verifying it as
 Attest evolves.

@@ -336,3 +336,29 @@ fn a_capsule_mounts_the_top_level_directory_of_a_nested_input() {
     );
     assert!(!joined.contains("/ws/src/nested"), "{joined}");
 }
+
+/// A directory tree deeper than the limit on open files is hashed whole: a
+/// change at the very bottom changes the input hash.
+#[cfg(unix)]
+#[test]
+fn a_tree_deeper_than_the_open_file_limit_is_hashed_whole() {
+    let dir = workspace(
+        "version: \"1.0\"\nname: deep\nsteps:\n  deep:\n    run: \"true\"\n    inputs: [\"src\"]\n    outputs: []\n    cache: false\n",
+    );
+    let bottom = dir.path().join("src").join(["d"; 200].join("/"));
+    std::fs::create_dir_all(&bottom).unwrap();
+    let run = |content: &str| {
+        std::fs::write(bottom.join("f"), content).unwrap();
+        let _ = std::fs::remove_dir_all(dir.path().join(".attest/receipts"));
+        Command::new("sh")
+            .args(["-c", "ulimit -n 100 && exec \"$0\" run"])
+            .arg(assert_cmd::cargo::cargo_bin("attest"))
+            .current_dir(dir.path())
+            .assert()
+            .success();
+        receipt(dir.path()).expect("a receipt")["steps"][0]["input_hash"].clone()
+    };
+    let first = run("one");
+    assert!(first.is_string(), "the receipt carries an input hash");
+    assert_ne!(first, run("two"));
+}

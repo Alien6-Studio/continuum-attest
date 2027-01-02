@@ -1,0 +1,74 @@
+schema_version: 3
+pipeline_hash: 2bb9f90d223b66336948e8d9b9ec4003edecf43879ab5bc7ee1b8654c0c5c7e0
+steps:
+- name: build
+  input_hash: bbf54882180c9b893de80e1a04a7f71f1e4b92fd84da7f24c1cc47bf03d898a5
+  output_hash: 027a166edd905f7c1adc90cfe959783fefdd7fec587b4d363663a7971eb3175f
+  duration_secs: 0
+  exit_code: 0
+  cache_hit: false
+  stdout: ''
+  stderr: ''
+timestamp: 2026-12-30T09:15:21.846864Z
+total_duration_secs: 0
+signature: d92f4fde5c8067fba604ecb4148694c67d5cc709e2284537f296cd2468f31b4ba9b23c6ac6beb89780a0fe7a4fd603de0afcc20747eb8edbc17bad0852a84b00
+signer_public_key: 91e82953264fa94be128a6e1dbc0bf0ae08d233f5e8f4d8531eaf0cccd062007
+attest_version: 1.0.1
+causal_events:
+- 3e5bdb6a2931bee3de3d432ac20ce01e4ac220ec2aa6750511474a4e77611510
+causal_chain_hash: 3e5bdb6a2931bee3de3d432ac20ce01e4ac220ec2aa6750511474a4e77611510
+provenance:
+  invocation_id: b9a0b911-61f3-4d72-9cd1-d40d8907cbb2
+  started_at: 2026-12-30T09:15:21.842273Z
+  pipeline_name: fixture
+  source: null
+  runner_os: macos
+  runner_arch: aarch64
+  ci: null
+  steps:
+  - name: build
+    needs: []
+    command_hash: 3f099f7ef174f05577c3fcdac287965987b44fe8339b2654b40ab3c1d2bd4241
+    inputs:
+    - in.txt
+    outputs:
+    - out.txt
+  artifacts:
+  - step: build
+    path: out.txt
+    kind: file
+    digest: ab9f0cbc5b8963bba157b965a7012407cad122c6c9d907ac4d00cb0a2aa47bc9
+    algorithm: blake3
+  execution:
+    mode: native
+isolation:
+  mode: none
+  platform: macos
+  controls:
+  - name: network
+    status: not-enforced
+    detail: steps run as ordinary processes
+  - name: filesystem
+    status: not-enforced
+    detail: steps see the whole filesystem
+  - name: capabilities
+    status: not-enforced
+    detail: steps keep the runner's privileges
+  - name: environment
+    status: not-enforced
+    detail: the runner's environment is inherited
+  - name: memory
+    status: not-enforced
+    detail: no limit
+  - name: open-files
+    status: not-enforced
+    detail: no limit
+  - name: cpu
+    status: not-enforced
+    detail: no limit
+  - name: timeout
+    status: not-enforced
+    detail: no limit
+  - name: inputs
+    status: not-enforced
+    detail: write bits dropped on declared inputs while each step ran, which refuses a plain write but not a step that restores the bits, changes a file and puts it back before it ends; changes still present after the step are detected by re-hashing, changes undone before it ends are not. Only a capsule enforces this (0 of 1 steps ran in one)

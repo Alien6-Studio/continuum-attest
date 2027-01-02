@@ -1,7 +1,7 @@
 # Compatibility policy
 
-Status: normative from 1.0. Until then it describes what the project already
-holds itself to and where it does not yet.
+Status: normative since 1.0.0. Section 5 names the refusals not yet covered by
+a test.
 
 Evidence outlives the software that wrote it. A receipt signed today may be
 verified in years by a release that does not exist yet, by someone who was not
@@ -18,8 +18,8 @@ They move independently and MUST NOT be confused.
 | Format version | receipt `schema_version` 3; `attest-archive/v1`; `attest-evidence/v2`; trust bundle schema 1; `attest-publication/v1`; `attest-log/v1`; `attest-capsule/v1`; `attest-manifest/v1` | The shape and meaning of one kind of evidence on disk. |
 | Output version | The machine-readable results a command prints (verdicts, reports) | The shape of what a tool reads from attest. |
 
-A release writes a fixed set of format versions (listed in
-`tests/fixtures/compat/README.md`, release by release). A new release version
+A release writes a fixed set of format versions (listed for 0.1.0 to 0.3.1 and 1.0.1 in
+`tests/fixtures/compat/README.md`). A new release version
 does not by itself change any format version, and a format version changes
 only for the reasons in section 3.
 

@@ -1,8 +1,7 @@
-# 1.0.1 — Winter Lantern
+# 1.0.2 — Quiet Harbor
 
-Security release: upgrade from 1.0.0. It closes several ways to bypass trust
-and revocation checks, and a causal export that could read files outside the
-ledger.
+Maintenance release. Commands, verdicts, exit codes and evidence formats are
+those of 1.0.1, and evidence signed by 1.0.1 still verifies.
 
 ## Install
 
@@ -14,25 +13,44 @@ available, use Rust 1.89 or later.
 cargo install continuum-attest --version __VERSION__ --locked
 ```
 
-## Upgrade from 1.0.0
+## Software
 
-A `--trust-store` that is missing or not a directory now fails verification.
-1.0.0 could fall back to a key found in the workspace, so a mistyped path
-could pass: check the paths your jobs use.
+- `run --check-reproducibility` removes its two working copies before signing.
+  A refused signature or timestamp no longer leaves them on disk.
+- The command line and the pipeline runner are split into smaller steps, with
+  more tests. Order, messages and outcomes do not change.
+- In GitHub Actions and GitLab CI, `run` warns on stderr when Git cannot
+  establish the source commit or origin, and says what to check. Receipts and
+  exit codes do not change.
+- The GitHub action and GitLab component check that the installed executable
+  reports the requested version, not only the archive's SHA-256. A mismatch
+  stops the job before the build.
+- Dependencies are updated. Hashes and evidence do not change.
 
-- Accepted bundles that cannot be read are an error.
-- An authority revoked by an accepted bundle can neither update the store nor
-  hand over to a successor.
-- SLSA import honours revocations held in accepted bundles.
-- Revoking a key again keeps the first date. If you revoked a key twice with
-  1.0.0, check its date in `trust.toml`.
-- `causal export` accepts only digests as event ids and follows no symbolic
-  link. Archives exported from receipts you did not produce may hold a file
-  from your machine: check them.
+## Example
 
-Formats are unchanged. See the
-[Distant Bloom notes](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/docs/releases/1.0.0.md)
-for the 1.0 contract.
+- [Supplier delivery](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/examples/supplier-delivery/README.md):
+  a supplier signs a delivery, and a recipient verifies it offline and sees an
+  altered one refused.
+
+## Documentation
+
+- [What each verification establishes](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/docs/verification-guarantees.md),
+  and what it does not, with the matching commands and exit codes.
+- [Large artifacts](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/docs/large-artifacts.md):
+  which files to attest directly, and when to attest a list of digests.
+- The README is shorter, and two outdated security limits are corrected.
+
+## Continuous integration
+
+- Evidence published with 1.0.1 is now a test fixture: each change must still
+  verify it.
+- Version, lock file, notes, file names and the complete set of artifacts are
+  checked before anything is signed or published.
+- The whole release can be rehearsed from a branch with a temporary key. A
+  rehearsal publishes nothing.
+- The optional copy of the receipts to Attest Enterprise is sent after the
+  GitHub Release exists, and cannot block it.
 
 ## Verify the download
 

@@ -206,7 +206,7 @@ fn run_wrap_inner(
     // readable in a receipt.
     let run_string = serde_json::to_string(command).context("cannot encode the wrapped command")?;
     let mut provenance =
-        crate::provenance::collect(&options.workspace, Some(options.name.clone()), false);
+        crate::provenance::collect_for_run(&options.workspace, Some(options.name.clone()), false);
     provenance.execution = Some(crate::storage::ExecutionDescriptor::Wrapped {
         command: command.to_vec(),
     });

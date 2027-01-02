@@ -3,14 +3,18 @@
 Process and record for issue #36. The report itself is a separate deliverable
 and is added under `docs/reviews/` when delivered.
 
+**Status: no report is published in this repository.** The closed issue is not
+one. A review is cited as evidence only once a public report states its author,
+scope, reviewed revision, date and the status of its findings.
+
 ## 1. Reviewer
 
 | | |
 | --- | --- |
 | Reviewer | `coopyrightdmin`, maintainer of the project |
 | Independence | **Not independent.** The reviewer decided the design questions this review examines. |
-| Delivery date | to be set before review starts |
-| Reviewed revision | the commit the review branch points to when review starts, recorded in the report |
+| Delivery date | none recorded |
+| Reviewed revision | none recorded; the report states it |
 
 What this review cannot bring: a view free of the project's own assumptions.
 The report states which findings a reader outside the project would be best

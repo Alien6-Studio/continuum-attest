@@ -1,0 +1,7 @@
+version: "0.1"
+name: fixture
+steps:
+  build:
+    run: "echo artifact > out.txt"
+    inputs: ["in.txt"]
+    outputs: ["out.txt"]

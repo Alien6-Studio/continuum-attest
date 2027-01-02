@@ -984,6 +984,9 @@ enum IdentityCommands {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     init_logging(cli.quiet, cli.verbose);
+    if !cli.quiet {
+        attest::provenance::enable_ci_warnings();
+    }
     let attest = AttestCore::new().await?;
     let code = dispatch(&attest, cli.command).await?;
     std::process::exit(code)

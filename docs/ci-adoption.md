@@ -1,4 +1,4 @@
-# Attesting an existing CI build (0.3 — Ember Sky)
+# Attesting an existing CI build
 
 The GitHub action and GitLab component wrap one existing command, sign its
 receipt with a local Ed25519 key, and package the declared output files with
@@ -6,21 +6,24 @@ that receipt. Set `identity: true` to also attach a Sigstore bundle identifying
 the CI workflow. A recipient verifies the resulting `release.attest.tar.zst`
 on another machine with its own trust configuration and no network.
 
-The producer needs Attest 0.3.1 or newer, Linux x86_64, Python 3, Bash, curl, tar and
-sha256sum. Identity signing also needs a separately installed, pinned Cosign 3
-binary and network access to its signing services. The integrations download
-the Attest tarball and install it only after checking the supplied SHA-256.
-Use the version and digest of the release you audited, or a verified internal
-release mirror. Replace every `<...>` placeholder before using an example.
-Use 0.3.1 or newer for the complete-evidence contract and separate
-`attest timestamp` phase.
+The producer needs Attest 1.0.1 or newer, Linux x86_64, Python 3 and curl, plus
+Bash for the GitHub action. Identity signing also needs a separately installed,
+pinned Cosign 3 binary and network access to its signing services. The
+integrations install Attest only after checking the archive's SHA-256 and the
+version the executable reports: see
+[installing and updating](#installing-and-updating-attest-in-a-pipeline).
+Replace every `<...>` placeholder before using an example.
+The complete-evidence contract and separate `attest timestamp` phase exist
+since 0.3.1, but versions before 1.0.1 are affected by
+[GHSA-qmfj-h6r6-9vqg](https://github.com/Alien6-Studio/continuum-attest/security/advisories/GHSA-qmfj-h6r6-9vqg).
+Recipients need 1.0.1 or newer too.
 
 Identity signing publishes the receipt digest and signing metadata to the
 configured Sigstore transparency log. It does not upload the source tree or
 the packaged artifacts. This identity proof does not publish the receipt's
-causal ledger root as specified by the separate 0.4 milestone.
+causal ledger root.
 
-For the opt-in causal-root publication being developed in 0.4, see the
+For the opt-in causal-root publication, available since 0.4.0, see the
 [publication guide](publication.md). Its `log-publication-*` outcomes are
 separate from the artifact-upload `publication-*` outcomes documented here.
 
@@ -72,7 +75,7 @@ jobs:
       - id: attest
         uses: Alien6-Studio/continuum-attest/ci-templates/github/attest-action@<AUDITED_COMMIT_SHA>
         with:
-          version: '0.3.1'
+          version: '1.0.1'
           sha256: '<PINNED_LINUX_X86_64_TARBALL_SHA256>'
           step-name: build
           inputs: 'src Cargo.toml Cargo.lock'
@@ -134,7 +137,7 @@ include:
       job-name: release-build
       stage: build
       image: '<YOUR_BUILD_IMAGE>@sha256:<PINNED_IMAGE_DIGEST>'
-      version: '0.3.1'
+      version: '1.0.1'
       sha256: '<PINNED_LINUX_X86_64_TARBALL_SHA256>'
       step-name: build
       inputs: 'src Cargo.toml Cargo.lock'
@@ -186,6 +189,106 @@ that private-service setup. A local-key-only job (`identity: false`) works on
 private GitLab without Cosign or a signing-service connection; an
 identity-required recipient will refuse its evidence.
 
+## Installing and updating Attest in a pipeline
+
+Two pins are independent:
+
+- The commit SHA after `@` selects the integration: the action or component.
+- `version` and `sha256` select the Attest release it installs. `sha256` is the
+  digest of the archive `attest-v<VERSION>-linux-x86_64.tar.gz`, not of the
+  executable inside it.
+
+Before your command starts, the integration downloads that archive over HTTPS,
+checks its SHA-256, extracts `attest` into a new directory and runs
+`attest --version` from there. The answer must be exactly `attest <VERSION>`.
+A correct digest pinned with the wrong `version` is therefore refused. An
+Attest already present on the runner is never used instead.
+
+An installation failure stops the job with exit code 2 before the build, even
+with `evidence-policy: optional`.
+
+### Obtain the digest and update
+
+On a trusted machine, download the archive of the chosen
+[release](https://github.com/Alien6-Studio/continuum-attest/releases),
+authenticate it, then compute its digest:
+
+```sh
+VERSION=1.0.1
+ARCHIVE="attest-v${VERSION}-linux-x86_64.tar.gz"
+gh release download "v${VERSION}" --repo Alien6-Studio/continuum-attest --pattern "$ARCHIVE"
+gh attestation verify "$ARCHIVE" --repo Alien6-Studio/continuum-attest \
+  --signer-workflow Alien6-Studio/continuum-attest/.github/workflows/release.yml \
+  --source-ref "refs/tags/v${VERSION}"
+sha256sum "$ARCHIVE"
+```
+
+Change `version` and `sha256` together, in the same reviewed commit. Update the
+integration's commit SHA separately, after reviewing its changes.
+
+### Use an internal HTTPS mirror
+
+Copy the authenticated archive, unchanged, to this path under the mirror root:
+
+```text
+<base-url>/v<VERSION>/attest-v<VERSION>-linux-x86_64.tar.gz
+```
+
+Then set `base-url`. The digest stays that of the official archive. For GitHub
+Actions:
+
+```yaml
+- uses: Alien6-Studio/continuum-attest/ci-templates/github/attest-action@<AUDITED_COMMIT_SHA>
+  with:
+    version: '1.0.1'
+    sha256: '<PINNED_LINUX_X86_64_TARBALL_SHA256>'
+    base-url: 'https://downloads.example.test/attest'
+    step-name: build
+    outputs: 'target/release/my-service'
+    command: 'cargo build --release --locked'
+    key: '<RELEASE_KEY_ID>'
+```
+
+For GitLab CI:
+
+```yaml
+include:
+  - component: $CI_SERVER_FQDN/continuum-ms/continuum-attest/attest@<AUDITED_COMMIT_SHA>
+    inputs:
+      image: '<YOUR_BUILD_IMAGE>@sha256:<PINNED_IMAGE_DIGEST>'
+      version: '1.0.1'
+      sha256: '<PINNED_LINUX_X86_64_TARBALL_SHA256>'
+      base-url: 'https://downloads.example.test/attest'
+      step-name: build
+      outputs: 'target/release/my-service'
+      command: 'cargo build --release --locked'
+      key: '<RELEASE_KEY_ID>'
+```
+
+This mirror only serves the Attest archive. Mirroring this repository on your
+GitLab instance, so that the component can be included, is a separate need:
+neither replaces the other.
+
+The mirror must answer without authentication: the integration sends it no
+credential or job token. Every redirect must also use HTTPS. For a private
+certificate authority, add it to the image or runner, or set `CURL_CA_BUNDLE`.
+curl configuration files are ignored; proxy variables such as `HTTPS_PROXY`
+are honored.
+
+### Resolve an installation error
+
+| Message after `Attest installation failed:` | What to check |
+| --- | --- |
+| `unsupported platform` | The job must run on Linux x86_64. |
+| `invalid version` | Use an exact release such as `1.0.1`, without `v` or `latest`. |
+| `invalid archive digest` | `sha256` must be 64 hexadecimal digits. |
+| `invalid release URL` | `base-url` must use HTTPS, without credentials, query string or fragment. |
+| `download failed` | The curl exit code is shown: check the release path, network, proxy and certificate authority. |
+| `archive SHA-256 mismatch` | The mirror serves another file, or the pin is wrong. Authenticate the official archive again; do not copy the digest of the received file. |
+| `invalid archive`, `missing executable` | The pinned file is not an official Attest archive. |
+| `executable version check failed` | The program did not start, failed, or is not Attest. |
+| `version mismatch` | `version` and `sha256` belong to different releases. Update them together. |
+
 ## Recipient: verify without the producer's workspace
 
 Set up the recipient's trust before processing a release:
@@ -197,9 +300,9 @@ cd recipient
 attest keys import /trusted-channel/release.pub --name approved-release
 ```
 
-Alternatively import an updated signed trust bundle using the 0.2 trust
-workflow. Keep an independently authenticated Sigstore `trusted-root.json`
-beside the following policy when workflow identity is required.
+Alternatively import an updated signed trust bundle with
+`attest trust import`. Keep an independently authenticated Sigstore
+`trusted-root.json` beside the following policy when workflow identity is required.
 
 For a GitHub producer, `github-policy.json` is:
 
@@ -266,7 +369,7 @@ For the example build that means
 nothing about another file someone distributes beside it.
 
 To demonstrate the network boundary on Linux, prepare a local verifier image
-containing Attest 0.3 and Cosign 3, then run:
+containing Attest 1.0.1 or newer and Cosign 3, then run:
 
 ```sh
 docker run --rm --pull=never --network none \
@@ -364,6 +467,53 @@ publication before an upload acknowledgement. Cancellation or an unavailable
 reporting channel can prevent delivery of a report; the CI job's failure must
 then remain visible.
 
+## Troubleshooting Git provenance
+
+In GitHub Actions and GitLab CI, `attest run` prints one warning on stderr when
+Git cannot establish the source commit or the origin:
+
+```text
+warning: Git provenance is incomplete: <what is missing, and what to check>
+```
+
+The warning does not change the build, the exit code, the receipt or its
+signature. The receipt leaves the missing field out; CI variables such as
+`GITHUB_SHA` or `CI_COMMIT_SHA` are never used in its place. `--quiet` hides the
+warning.
+
+`attest` calls Git itself, so Git and the checkout are needed where `attest`
+runs, not only where the job starts:
+
+| Situation | What to do |
+|---|---|
+| GitHub Actions, no repository found | Run `actions/checkout` before `attest`. In a job container without Git, that action downloads the files without `.git`: install Git in the image first. |
+| GitLab CI, no repository found | Check that `GIT_STRATEGY` is not `none` or `empty` for this job. |
+| Minimal build image | Install Git in it. GitLab clones from a separate helper image, so a successful checkout does not prove that the build image has Git. |
+| Container given only the sources | Run `attest` outside it, around the container command, or mount the whole checkout including `.git`. |
+| Custom `--workspace` | Point it to the checkout or a directory inside it. The caller's directory is not used. |
+| Git fails for an undetermined reason | Run `git rev-parse HEAD` in the workspace as the same user. If Git rejects the ownership of the directory, run `attest` as the user who owns the checkout; keep that protection enabled. |
+
+These commands show what Git can read without printing the origin URL, which
+can contain a job token:
+
+```sh
+git --version
+git rev-parse --is-inside-work-tree
+git rev-parse HEAD
+git config --get remote.origin.url >/dev/null && echo "origin is configured"
+```
+
+The commit and the origin are separate facts. Without an origin, or with one
+that is not an HTTP(S) or SSH URL, the receipt still records the commit but not
+the repository. Without a commit, it records no source at all, and a
+verification with `--identity-policy` refuses it because that policy compares
+the receipt's commit with the certified revision. A missing origin does not
+cause that refusal.
+
+A detached HEAD is normal in CI. A shallow clone is enough as long as HEAD is
+present, so a full history is not needed here. Never copy Git credentials into a
+build image to silence this warning.
+
 ## Executable acceptance and refusal examples
 
 [CI adoption contract](../.github/workflows/ci-adoption.yml) runs the actual
@@ -395,8 +545,8 @@ trust roots; merely having a private GitLab server does not provide that
 signing service.
 
 The [0.3.1 qualification record](https://github.com/Alien6-Studio/continuum-attest/issues/25)
-now includes a real self-managed GitLab pipeline: fresh provider-issued
-identity, transferred evidence, offline acceptance, and the specific artifact
+covers that version only. It includes a real self-managed GitLab pipeline:
+fresh provider-issued identity, transferred evidence, offline acceptance, and the specific artifact
 and workflow refusals with exit-code assertions. The same delivered evidence
 was checked on a second machine without network access. That qualification
 used temporary test signing infrastructure; production deployments still need
@@ -432,12 +582,13 @@ those bytes until the archive has been produced.
 
 The `attest-evidence/v2` package is a deterministic tar.zst containing the
 receipt, declared artifact payloads, referenced capsule manifests and causal
-events, and optional workflow bundle. See the normative
+events, and optional workflow bundle. With a publication record it is written
+as `attest-evidence/v3`. See the normative
 [evidence format and completeness rules](evidence-format.md). Verification
 reads entries without extracting them onto the filesystem. Symlink artifacts
 store the UTF-8 bytes of the link target path; those bytes establish the recorded link, not
 the contents of an undeclared file it might point to. The receipt remains the
-signed authority for artifact paths, kinds, sizes and digests.
+signed authority for artifact paths, kinds and digests.
 
 Archive entries use mode 0644; original executable permissions are not part
 of this package format. Distribute executable files in your native release
@@ -446,6 +597,7 @@ package and check them using `--artifact-root` when those permissions matter.
 The reader caps compressed archives and individual entries at 64 MiB,
 decompressed archives at 512 MiB and entry count at 10,000. Packing caps total
 artifact payloads at 256 MiB. A resource-limit refusal is an operational error,
-not a passing or failing assessment of the build. These packages therefore
-target bounded release artifacts; larger distributions need a different
-packaging strategy.
+not a passing or failing assessment of the build. One case differs: a file
+read through `--artifact-root` that exceeds 64 MiB fails the `artifacts` check
+and exits 1. For larger distributions, see
+[large files delivered beside their evidence](large-artifacts.md).
