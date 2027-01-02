@@ -18,7 +18,7 @@ They move independently and MUST NOT be confused.
 | Format version | receipt `schema_version` 3; `attest-archive/v1`; `attest-evidence/v2`; trust bundle schema 1; `attest-publication/v1`; `attest-log/v1`; `attest-capsule/v1`; `attest-manifest/v1` | The shape and meaning of one kind of evidence on disk. |
 | Output version | The machine-readable results a command prints (verdicts, reports) | The shape of what a tool reads from attest. |
 
-A release writes a fixed set of format versions (listed for 0.1.0 to 0.3.1 and 1.0.1 in
+A release writes a fixed set of format versions (listed for 0.1.0 to 0.3.1, 1.0.1 and 1.0.2 in
 `tests/fixtures/compat/README.md`). A new release version
 does not by itself change any format version, and a format version changes
 only for the reasons in section 3.
@@ -27,6 +27,8 @@ The NDJSON record emitted by `attest verify --format json RECEIPT` has the
 [verification result v1 schema](../../schemas/verification-result-v1.schema.json),
 identified by `urn:continuum-attest:verification-result:v1`. The identifier
 belongs to the published schema. Instances retain their existing fields.
+`attest check` has its own [contract](attest-check-v1.md), with a schema for
+the requirements it reads and one for the report it prints.
 Archive and interoperability results have separate contracts. A breaking
 change to a versioned output requires a new output schema and a major CLI
 release under section 4, independently of any evidence format change.

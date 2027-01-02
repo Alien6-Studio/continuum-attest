@@ -66,6 +66,9 @@ enum Commands {
     /// Verify one or more attestation receipts
     Verify(VerifyArgs),
 
+    /// Decide offline which steps signed receipts already cover; runs nothing
+    Check(CheckArgs),
+
     /// Timestamp an existing receipt signature without a private key
     Timestamp(TimestampArgs),
 
@@ -520,6 +523,41 @@ struct HashArgs {
         help = "Workspace root (default: current directory)"
     )]
     workspace: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct CheckArgs {
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "What each step must have run, on which inputs, and which keys may vouch for it"
+    )]
+    requirements: String,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Workspace root (default: current directory)"
+    )]
+    workspace: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Directory holding candidate receipts (.yaml, .yml); subdirectories are not read"
+    )]
+    receipts: String,
+
+    #[arg(long, value_name = "DIR", help = "Directory of trusted public keys")]
+    trust_store: String,
+
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        default_value = "text",
+        help = "Output format: text or json"
+    )]
+    format: String,
 }
 
 #[derive(clap::Args)]
@@ -1025,6 +1063,7 @@ async fn dispatch(attest: &AttestCore, command: Commands) -> Result<i32> {
         Commands::Hash(args) => handle_hash(args),
         Commands::Capsule { action } => handle_capsule(action),
         Commands::Verify(args) => handle_verify(args),
+        Commands::Check(args) => handle_check(args),
         Commands::Timestamp(args) => handle_timestamp(args),
         Commands::Export(args) => handle_export(args),
         Commands::Import(args) => handle_import(args),
@@ -1887,6 +1926,107 @@ fn refuse_unmet(rules: &[Prerequisite]) {
             std::process::exit(2);
         }
     }
+}
+
+/// Handle the decision whether signed evidence already covers required steps.
+///
+/// Exit codes: 0 = every step is proven, 1 = at least one is not, 2 = the
+/// question could not be asked (policy, trust store or directory unreadable).
+fn handle_check(args: CheckArgs) -> i32 {
+    if !is_report_format(&args.format) {
+        return operational_error(format!(
+            "unsupported --format '{}' (expected text or json)",
+            args.format
+        ));
+    }
+    match check_steps(&args) {
+        Ok(report) => {
+            print_check_report(&report, &args.format);
+            i32::from(!report.all_proven())
+        }
+        Err(error) => report_operational_error(&args.requirements, &error, &args.format),
+    }
+}
+
+fn check_steps(args: &CheckArgs) -> Result<attest::check::Report> {
+    use anyhow::Context;
+    use attest::check::{check, require_independent, CheckOptions, Requirements};
+
+    let path = Path::new(&args.requirements);
+    let content = attest::verify::read_bounded(
+        path,
+        attest::check::MAX_REQUIREMENTS_BYTES,
+        "requirements file",
+    )?;
+    let requirements = Requirements::from_yaml(&content)
+        .with_context(|| format!("cannot use {}", path.display()))?;
+    let options = CheckOptions {
+        workspace: workspace_or_current(args.workspace.clone()),
+        receipts: PathBuf::from(&args.receipts),
+        trust_store: PathBuf::from(&args.trust_store),
+        now: None,
+    };
+    require_independent("the requirements file", path, &options.receipts)?;
+    let (report, _) = check(&requirements, &options)?;
+    Ok(report)
+}
+
+/// Text with its control and invisible characters escaped, quotes left alone.
+fn printable(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\'' | '"' | '\\' => escaped.push(character),
+            _ => escaped.extend(character.escape_debug()),
+        }
+    }
+    escaped
+}
+
+fn print_check_report(report: &attest::check::Report, format: &str) {
+    use attest::check::Decision;
+
+    if format == "json" {
+        println!(
+            "{}",
+            serde_json::to_string(report).expect("report serializes")
+        );
+        return;
+    }
+    // A detail can quote a receipt or a file name; neither gets to drive the
+    // terminal.
+    for step in &report.steps {
+        match (&step.receipt, step.decision) {
+            (Some(receipt), Decision::Proven) => println!(
+                "proven      {}  ({}, key {})",
+                step.name,
+                printable(&receipt.file),
+                receipt.key_id
+            ),
+            _ => println!(
+                "not proven  {}  {}: {}",
+                step.name,
+                step.reason,
+                printable(&step.detail)
+            ),
+        }
+        for receipt in &step.conflicting_receipts {
+            println!("            conflicting: {}", printable(&receipt.file));
+        }
+    }
+    for ignored in &report.ignored_files {
+        println!(
+            "ignored     {}  {}",
+            printable(&ignored.file),
+            printable(&ignored.detail)
+        );
+    }
+    let proven = report
+        .steps
+        .iter()
+        .filter(|step| step.decision == Decision::Proven)
+        .count();
+    println!("{proven} of {} steps proven", report.steps.len());
 }
 
 /// Handle receipt verification.

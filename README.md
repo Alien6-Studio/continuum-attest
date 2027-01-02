@@ -80,6 +80,16 @@ Exit codes are `0` pass, `1` verification failure and `2` operational error.
 `--format json` emits one record per receipt, described by a
 [JSON schema](schemas/verification-result-v1.schema.json).
 
+To find out which build and test steps earlier receipts already cover, without
+running anything:
+
+```console
+$ attest check --requirements requirements.yaml --receipts receipts/ --trust-store trusted/
+```
+
+You state the command, inputs, outputs and keys each step requires; see the
+[`attest check` contract](docs/specifications/attest-check-v1.md).
+
 See it accept and refuse a delivery in the
 [supplier delivery example](examples/supplier-delivery/).
 

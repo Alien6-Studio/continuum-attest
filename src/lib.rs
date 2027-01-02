@@ -4,6 +4,7 @@
 
 pub mod archive;
 pub mod capsule;
+pub mod check;
 pub mod core;
 pub mod crypto;
 pub mod evidence;

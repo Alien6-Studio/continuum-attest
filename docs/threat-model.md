@@ -210,6 +210,19 @@ and what it does **not** establish.
   sandbox. The same user, or root, can alter and restore an input. It does not
   resolve `PATH` or record the environment.
 
+#### Reusing a wrapped execution
+
+`attest check` decides whether such a receipt covers a step again.
+
+- **Establishes:** an allowed, currently trusted key signed a successful run
+  of the required command, and the workspace holds the inputs and outputs of
+  that run. **Detects** acceptable receipts that contradict each other.
+- **Assumes:** the requirements and the trust store come from the verifier, and
+  every input that matters is declared, toolchain included.
+- **Does not establish:** that the runner was honest. An allowed key on a
+  compromised runner can cover a build that should not be reused; allow as few
+  keys as the step needs.
+
 ### 4.5 Capsule
 
 - **Establishes:** the step is bound to a digest-pinned OCI image and a manifest

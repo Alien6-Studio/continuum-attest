@@ -151,6 +151,16 @@ compatibility fixtures remain verifiable, the independent implementation
 agrees on shared cases, and the security review has no unresolved release
 blockers.
 
+## 1.1 — evidence that saves work
+
+**Status: in development.**
+
+**Outcome:** a build or test that a trusted machine already ran is not run
+again when its evidence still matches.
+
+- Decide offline which steps signed receipts cover, with
+  [`attest check`](docs/specifications/attest-check-v1.md).
+
 ## Work to evaluate after the core milestones
 
 - **Dagger and other build engines:** first establish what evidence their

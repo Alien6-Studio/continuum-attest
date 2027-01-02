@@ -517,15 +517,15 @@ new = s.replace(old, "result(\"chain-linkage\", Ok(None))")'
 
 mutate "wrapped recompute: changed inputs" src/verify.rs \
   security_invariants wrapped_security::forging_wrapped_inputs_after_transfer_is_refused \
-  'old = "input_hash == step.input_hash"
+  'old = "divergence_detail(divergence, \"input\"))"
 assert s.count(old) == 1
-new = s.replace(old, "true")'
+new = s.replace(old, old + ".or(Ok::<(), String>(()))")'
 
 mutate "wrapped recompute: changed outputs" src/verify.rs \
   security_invariants wrapped_security::forging_wrapped_outputs_after_transfer_is_refused \
-  'old = "output_hash == step.output_hash"
+  'old = "divergence_detail(divergence, \"output\"))"
 assert s.count(old) == 1
-new = s.replace(old, "true")'
+new = s.replace(old, old + ".or(Ok::<(), String>(()))")'
 
 mutate "wrapped recompute: command identity" src/verify.rs \
   security_invariants wrapped_security::forging_wrapped_command_identity_is_refused \
@@ -677,6 +677,64 @@ new = s.replace(old, "")
 old = "            Requirement::Linkage => check_reason(verdict, \"chain-linkage\"),"
 assert new.count(old) == 1
 new = new.replace(old, "            Requirement::LogInclusion => None,\n" + old)'
+
+mutate "reuse: exact argument vector" src/check.rs \
+  security_invariants reuse::forging_reuse_with_another_command_is_refused \
+  'old = "if *command != self.step.command {"
+assert s.count(old) == 1
+new = s.replace(old, "if false {")'
+
+mutate "reuse: exact declarations" src/check.rs \
+  security_invariants reuse::forging_reuse_by_declaring_fewer_inputs_is_refused \
+  'old = "if declared.inputs != self.step.inputs || declared.outputs != self.step.outputs {"
+assert s.count(old) == 1
+new = s.replace(old, "if false {")'
+
+mutate "reuse: current inputs" src/check.rs \
+  security_invariants reuse::forging_reuse_after_changing_an_input_is_refused \
+  'old = "match self.timed(|| workspace.check_inputs(recorded)) {"
+assert s.count(old) == 1
+new = s.replace(old, "match self.timed(|| workspace.check_inputs(recorded).or(Ok::<(), Divergence>(()))) {")'
+
+mutate "reuse: current outputs" src/check.rs \
+  security_invariants reuse::forging_reuse_by_replacing_the_artifact_is_refused \
+  'old = "match self.timed(|| workspace.check_outputs(output_hash)) {"
+assert s.count(old) == 1
+new = s.replace(old, "match self.timed(|| workspace.check_outputs(output_hash).or(Ok::<(), Divergence>(()))) {")'
+
+mutate "reuse: key allowed for the step" src/check.rs \
+  security_invariants reuse::forging_reuse_with_the_key_of_another_step_is_refused \
+  'old = "if !self.step.allowed_keys.contains(&key_id) {"
+assert s.count(old) == 1
+new = s.replace(old, "if false {")'
+
+mutate "reuse: contradictory receipts" src/check.rs \
+  security_invariants reuse::forging_reuse_among_contradictory_receipts_is_refused \
+  'old = "if accepted.len() > 1 {"
+assert s.count(old) == 1
+new = s.replace(old, "if false {")'
+
+mutate "reuse: policy and trust apart from evidence" src/check.rs \
+  security_invariants reuse::forging_reuse_with_a_policy_delivered_as_evidence_is_refused \
+  'old = "!resolve(path)?.starts_with(resolve(receipts)?)"
+assert s.count(old) == 1
+new = s.replace(old, "resolve(path)?.exists() && resolve(receipts)?.exists()")'
+
+# Two places refuse a failed check, so both go: the named ones and the sweep.
+mutate "reuse: signature verified" src/check.rs \
+  security_invariants reuse::forging_reuse_with_an_altered_receipt_is_refused \
+  'named = "if !check.is_some_and(|check| check.status == CheckStatus::Pass) {"
+sweep = ".find(|check| check.status == CheckStatus::Fail)"
+assert s.count(named) == 1 and s.count(sweep) == 1
+new = s.replace(named, "if check.is_none() {").replace(sweep, ".find(|_| false)")'
+
+# A revoked key also fails its signature check when nothing dates the receipt.
+# The reason is what this protects: with a timestamp, it would be accepted.
+mutate "reuse: currently revoked key" src/check.rs \
+  security_invariants reuse::forging_reuse_with_a_revoked_key_is_refused \
+  'old = "KeyTrust::Trusted => {}"
+assert s.count(old) == 1
+new = s.replace(old, "KeyTrust::Trusted | KeyTrust::Revoked(_) => {}")'
 
 # Deliberately not mutated: the archive's per-event id check is diagnostics,
 # not an independent protection. Since the chain root covers each event's full

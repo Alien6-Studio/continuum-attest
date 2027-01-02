@@ -14,7 +14,7 @@ Each `v<release>/` directory holds what that release wrote, byte for byte.
 | 0.3.1 | 3 | `attest-archive/v1` | schema 1 | `attest-evidence/v2` |
 | 1.0.1 | 3 | `attest-archive/v1` | schema 1 | `attest-evidence/v2` |
 
-0.4.0 and 1.0.0 have no fixtures.
+0.4.0 and 1.0.0 have no fixtures. 1.0.2 has one of its own kind, below.
 
 Receipt schemas 1 and 2 predate the first release and were never published,
 so no release wrote one.
@@ -77,3 +77,12 @@ what an old release wrote. When a change makes one stop verifying, either the
 change is a regression, or it withdraws support for something a release
 produced, which is a compatibility decision to make and document explicitly.
 A new release adds a directory; it does not replace one.
+
+## Wrapped receipts of 1.0.2
+
+`v1.0.2/wrapped/` holds what `attest run --wrap --sign` of the published
+1.0.2 binary wrote for two steps: `build`, which declares an output, and
+`test`, which declares none. `trust/` holds the public key only.
+`requirements.yaml` was written by hand, for `attest check`. The
+`tests/check_cli.rs` test named `wrapped_receipts_of_1_0_2_are_reusable`
+reads it.

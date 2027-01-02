@@ -3,7 +3,9 @@
 //! Checks run in order — schema, consistency, signature, recompute — and are
 //! reported independently. All checks are local; no network I/O is performed.
 
+use crate::hashing::{FileDigests, HashingError};
 use crate::utc::UtcTime;
+use std::cell::{OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -911,7 +913,7 @@ fn signature_check(
     }
 }
 
-enum KeyTrust {
+pub(crate) enum KeyTrust {
     Trusted,
     Revoked(UtcTime),
     Unknown,
@@ -924,7 +926,7 @@ enum KeyTrust {
 /// or hex-64 key files, treated as trusted). Only when no store was named and
 /// the workspace has none does the local signing key `.attest/keys/public.key`
 /// count, so a repository can verify its own receipts.
-fn key_trust_status(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyTrust> {
+pub(crate) fn key_trust_status(opts: &VerifyOptions, public_key_hex: &str) -> Result<KeyTrust> {
     let status = key_trust_in_store(opts, public_key_hex)?;
     let store = opts
         .trust_store
@@ -1067,55 +1069,187 @@ fn recompute_check(receipt: &Receipt, workspace: &Path) -> Check {
     result
 }
 
+/// Whether an argument vector can name a program: something to execute, and
+/// no byte the operating system would cut an argument at.
+pub(crate) fn is_command(command: &[String]) -> bool {
+    command.first().is_some_and(|program| !program.is_empty())
+        && command.iter().all(|argument| !argument.contains('\0'))
+}
+
+/// The one execution a wrapped receipt describes, once its command, its
+/// declarations and its recorded step are known to agree with each other.
+pub(crate) struct WrappedExecution<'a> {
+    pub step: &'a crate::storage::StepResult,
+    pub declaration: &'a crate::storage::StepProvenance,
+    /// The command as it enters the hashes.
+    pub canonical: String,
+}
+
+/// Read a wrapped receipt's execution, refusing one that contradicts itself
+/// or leaves out what recomputation needs.
+pub(crate) fn wrapped_execution<'a>(
+    receipt: &'a Receipt,
+    command: &[String],
+) -> Result<WrappedExecution<'a>> {
+    anyhow::ensure!(
+        is_command(command),
+        "wrapped command identity is missing or invalid"
+    );
+    anyhow::ensure!(
+        receipt.steps.len() == 1,
+        "wrapped receipt must describe one step"
+    );
+    let step = &receipt.steps[0];
+    let provenance = receipt
+        .provenance
+        .as_ref()
+        .context("missing wrapped declarations")?;
+    anyhow::ensure!(
+        provenance.steps.len() == 1,
+        "wrapped receipt must declare exactly one step's inputs and outputs"
+    );
+    let declaration = &provenance.steps[0];
+    anyhow::ensure!(
+        declaration.name == step.name && declaration.needs.is_empty(),
+        "wrapped declarations do not describe the recorded step"
+    );
+    anyhow::ensure!(
+        step.capsule_hash.is_none(),
+        "wrapped execution cannot claim a capsule"
+    );
+    let canonical = serde_json::to_string(command)?;
+    anyhow::ensure!(
+        crate::wrap::pipeline_hash(&canonical) == receipt.pipeline_hash,
+        "wrapped command identity does not match pipeline hash"
+    );
+    anyhow::ensure!(
+        blake3::hash(canonical.as_bytes()).to_hex().as_str() == declaration.command_hash,
+        "wrapped command identity does not match command hash"
+    );
+    Ok(WrappedExecution {
+        step,
+        declaration,
+        canonical,
+    })
+}
+
+/// What the workspace holds for one command and one set of declarations.
+/// Each side is hashed at most once, when it is first needed, however many
+/// receipts are compared with it.
+pub(crate) struct WrappedWorkspace<'a> {
+    workspace: &'a Path,
+    step: &'a str,
+    canonical: &'a str,
+    inputs: Vec<PathBuf>,
+    outputs: Vec<PathBuf>,
+    digests: &'a RefCell<FileDigests>,
+    input_hash: OnceCell<Result<String, HashingError>>,
+    output_hash: OnceCell<Result<String, HashingError>>,
+}
+
+/// Why the workspace does not reproduce one side of a receipt.
+pub(crate) enum Divergence<'a> {
+    /// The declared paths could not all be hashed.
+    Unestablished(&'a HashingError),
+    /// They were, and the workspace holds something else.
+    Different,
+}
+
+impl<'a> WrappedWorkspace<'a> {
+    pub(crate) fn new(
+        workspace: &'a Path,
+        step: &'a str,
+        canonical: &'a str,
+        inputs: &[String],
+        outputs: &[String],
+        digests: &'a RefCell<FileDigests>,
+    ) -> Self {
+        WrappedWorkspace {
+            workspace,
+            step,
+            canonical,
+            inputs: inputs.iter().map(PathBuf::from).collect(),
+            outputs: outputs.iter().map(PathBuf::from).collect(),
+            digests,
+            input_hash: OnceCell::new(),
+            output_hash: OnceCell::new(),
+        }
+    }
+
+    /// Recompute the declared inputs and compare them with a recorded hash.
+    pub(crate) fn check_inputs(&self, recorded: &str) -> Result<(), Divergence<'_>> {
+        let hash = self.input_hash.get_or_init(|| {
+            crate::hashing::hash_inputs_sharing(
+                self.workspace,
+                self.step,
+                self.canonical,
+                &self.inputs,
+                &mut self.digests.borrow_mut(),
+            )
+        });
+        compare(hash, recorded)
+    }
+
+    /// Recompute the declared outputs and compare them with a recorded hash.
+    pub(crate) fn check_outputs(&self, recorded: &str) -> Result<(), Divergence<'_>> {
+        let hash = self.output_hash.get_or_init(|| {
+            crate::hashing::hash_outputs_sharing(
+                self.workspace,
+                self.step,
+                &self.outputs,
+                &mut self.digests.borrow_mut(),
+            )
+        });
+        compare(hash, recorded)
+    }
+}
+
+fn compare<'a>(
+    hash: &'a Result<String, HashingError>,
+    recorded: &str,
+) -> Result<(), Divergence<'a>> {
+    match hash {
+        Ok(hash) if hash == recorded => Ok(()),
+        Ok(_) => Err(Divergence::Different),
+        Err(error) => Err(Divergence::Unestablished(error)),
+    }
+}
+
+/// The detail `verify` reports for a side that was not reproduced.
+fn divergence_detail(divergence: Divergence<'_>, side: &str) -> String {
+    match divergence {
+        Divergence::Different => format!("wrapped {side} hash mismatch"),
+        Divergence::Unestablished(error) => {
+            let mut detail = error.to_string();
+            let mut source = std::error::Error::source(error);
+            while let Some(cause) = source {
+                detail.push_str(&format!(": {cause}"));
+                source = cause.source();
+            }
+            detail
+        }
+    }
+}
+
 fn wrapped_recompute_check(receipt: &Receipt, workspace: &Path, command: &[String]) -> Check {
-    let checked = (|| -> Result<()> {
-        anyhow::ensure!(
-            !command.is_empty()
-                && !command[0].is_empty()
-                && command.iter().all(|argument| !argument.contains('\0')),
-            "wrapped command identity is missing or invalid"
+    let checked = (|| -> Result<(), String> {
+        let execution =
+            wrapped_execution(receipt, command).map_err(|error| format!("{error:#}"))?;
+        let digests = RefCell::new(FileDigests::default());
+        let current = WrappedWorkspace::new(
+            workspace,
+            &execution.step.name,
+            &execution.canonical,
+            &execution.declaration.inputs,
+            &execution.declaration.outputs,
+            &digests,
         );
-        anyhow::ensure!(
-            receipt.steps.len() == 1,
-            "wrapped receipt must describe one step"
-        );
-        let step = &receipt.steps[0];
-        let provenance = receipt
-            .provenance
-            .as_ref()
-            .context("missing wrapped declarations")?;
-        anyhow::ensure!(
-            provenance.steps.len() == 1,
-            "wrapped receipt must declare exactly one step's inputs and outputs"
-        );
-        let declaration = &provenance.steps[0];
-        anyhow::ensure!(
-            declaration.name == step.name && declaration.needs.is_empty(),
-            "wrapped declarations do not describe the recorded step"
-        );
-        anyhow::ensure!(
-            step.capsule_hash.is_none(),
-            "wrapped execution cannot claim a capsule"
-        );
-        let canonical = serde_json::to_string(command)?;
-        anyhow::ensure!(
-            crate::wrap::pipeline_hash(&canonical) == receipt.pipeline_hash,
-            "wrapped command identity does not match pipeline hash"
-        );
-        anyhow::ensure!(
-            blake3::hash(canonical.as_bytes()).to_hex().as_str() == declaration.command_hash,
-            "wrapped command identity does not match command hash"
-        );
-        let inputs: Vec<PathBuf> = declaration.inputs.iter().map(PathBuf::from).collect();
-        let outputs: Vec<PathBuf> = declaration.outputs.iter().map(PathBuf::from).collect();
-        let input_hash = crate::hashing::hash_inputs(workspace, &step.name, &canonical, &inputs)?;
-        anyhow::ensure!(input_hash == step.input_hash, "wrapped input hash mismatch");
-        let output_hash = crate::hashing::hash_outputs(workspace, &step.name, &outputs)?;
-        anyhow::ensure!(
-            output_hash == step.output_hash,
-            "wrapped output hash mismatch"
-        );
-        Ok(())
+        current
+            .check_inputs(&execution.step.input_hash)
+            .map_err(|divergence| divergence_detail(divergence, "input"))?;
+        current
+            .check_outputs(&execution.step.output_hash)
+            .map_err(|divergence| divergence_detail(divergence, "output"))
     })();
     match checked {
         Ok(()) => check(
@@ -1123,7 +1257,7 @@ fn wrapped_recompute_check(receipt: &Receipt, workspace: &Path, command: &[Strin
             CheckStatus::Pass,
             "wrapped command identity, declared inputs and outputs match; no native pipeline or sandbox is implied",
         ),
-        Err(error) => check("recompute", CheckStatus::Fail, format!("{error:#}")),
+        Err(detail) => check("recompute", CheckStatus::Fail, detail),
     }
 }
 

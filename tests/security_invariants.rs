@@ -3000,3 +3000,223 @@ fn forging_proof_claims_in_unknown_extensions_is_refused() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Reuse: `attest check` must not let a build be skipped on evidence that
+// does not cover it.
+// ---------------------------------------------------------------------------
+
+mod reuse {
+    use super::{attest, copy_tree};
+    use std::path::PathBuf;
+
+    const INSPECTED: [&str; 3] = ["cp", "src/reviewed.txt", "app.out"];
+
+    /// One signed build of a workspace, its requirement, and a trust store
+    /// the receipts cannot reach.
+    struct Reuse {
+        root: tempfile::TempDir,
+        key: String,
+    }
+
+    impl Reuse {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("ws/src")).unwrap();
+            std::fs::create_dir(root.path().join("receipts")).unwrap();
+            std::fs::write(root.path().join("ws/src/reviewed.txt"), "good\n").unwrap();
+            std::fs::write(root.path().join("ws/src/planted.txt"), "evil\n").unwrap();
+            let mut reuse = Reuse {
+                root,
+                key: String::new(),
+            };
+            reuse.key = reuse.generate_key("builder");
+            reuse
+        }
+
+        fn path(&self, relative: &str) -> PathBuf {
+            self.root.path().join(relative)
+        }
+
+        fn generate_key(&self, name: &str) -> String {
+            let out = attest()
+                .current_dir(self.path("ws"))
+                .args(["keys", "generate", "--name", name])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        }
+
+        /// Really run a command as the step `build` and publish its receipt.
+        fn produce(&self, command: &[&str], inputs: &[&str], file: &str) {
+            self.produce_with(attest(), command, inputs, file);
+        }
+
+        fn produce_with(
+            &self,
+            mut run: assert_cmd::Command,
+            command: &[&str],
+            inputs: &[&str],
+            file: &str,
+        ) {
+            let report = self.path("report.json");
+            run.current_dir(self.path("ws"))
+                .args(["run", "--wrap", "--name", "build", "--output", "app.out"])
+                .args(["--sign", "--key", &self.key])
+                .arg("--report")
+                .arg(&report);
+            for input in inputs {
+                run.args(["--input", input]);
+            }
+            run.arg("--").args(command).assert().success();
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+            let receipt = report["receipt"].as_str().unwrap();
+            std::fs::copy(receipt, self.path("receipts").join(file)).unwrap();
+        }
+
+        /// Require the inspected command, and check it.
+        fn check_allowing(&self, key: &str) -> assert_cmd::assert::Assert {
+            let policy = serde_json::json!({"schema_version": 1, "steps": [{
+                "name": "build",
+                "command": INSPECTED,
+                "inputs": ["src"],
+                "outputs": ["app.out"],
+                "allowed_keys": [key],
+            }]});
+            std::fs::write(self.path("requirements.yaml"), policy.to_string()).unwrap();
+            copy_tree(&self.path("ws/.attest/trust"), &self.path("trusted"));
+            self.check_with("requirements.yaml", "trusted")
+        }
+
+        fn check_with(&self, requirements: &str, trust_store: &str) -> assert_cmd::assert::Assert {
+            attest()
+                .current_dir(self.root.path())
+                .args(["check", "--requirements", requirements])
+                .args(["--workspace", "ws", "--receipts", "receipts"])
+                .args(["--trust-store", trust_store, "--format", "json"])
+                .assert()
+        }
+
+        fn refused(&self, key: &str, reason: &str) {
+            self.check_allowing(key)
+                .code(1)
+                .stdout(predicates::str::contains(format!("\"{reason}\"")));
+        }
+    }
+
+    /// A trusted builder runs another command than the one reviewed, under
+    /// the reviewed step's name.
+    #[test]
+    fn forging_reuse_with_another_command_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(
+            &["cp", "src/planted.txt", "app.out"],
+            &["src"],
+            "build.yaml",
+        );
+        reuse.refused(&reuse.key, "command_mismatch");
+    }
+
+    /// Declaring fewer inputs hides the file an attacker then changes.
+    #[test]
+    fn forging_reuse_by_declaring_fewer_inputs_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src/reviewed.txt"], "build.yaml");
+        std::fs::write(reuse.path("ws/src/planted.txt"), "worse\n").unwrap();
+        reuse.refused(&reuse.key, "declaration_mismatch");
+    }
+
+    #[test]
+    fn forging_reuse_after_changing_an_input_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        std::fs::write(reuse.path("ws/src/reviewed.txt"), "evil\n").unwrap();
+        reuse.refused(&reuse.key, "input_modified");
+    }
+
+    #[test]
+    fn forging_reuse_by_replacing_the_artifact_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        // Removed first: `cp` carried over the source's read-only mode.
+        std::fs::remove_file(reuse.path("ws/app.out")).unwrap();
+        std::fs::write(reuse.path("ws/app.out"), "evil\n").unwrap();
+        reuse.refused(&reuse.key, "output_modified");
+    }
+
+    /// A receipt edited after it was signed.
+    #[test]
+    fn forging_reuse_with_an_altered_receipt_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        let receipt = reuse.path("receipts/build.yaml");
+        let mut value: serde_yaml::Value =
+            serde_yaml::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        value["total_duration_secs"] = 9999.into();
+        std::fs::write(&receipt, serde_yaml::to_string(&value).unwrap()).unwrap();
+        reuse.refused(&reuse.key, "signature_invalid");
+    }
+
+    /// The key that signs test results must not vouch for a build.
+    #[test]
+    fn forging_reuse_with_the_key_of_another_step_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        let release = reuse.generate_key("release");
+        reuse.refused(&release, "key_not_allowed");
+    }
+
+    #[test]
+    fn forging_reuse_with_a_revoked_key_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        attest()
+            .current_dir(reuse.path("ws"))
+            .args(["keys", "revoke", &reuse.key])
+            .assert()
+            .success();
+        reuse.refused(&reuse.key, "key_revoked");
+    }
+
+    /// Two trusted builds disagree on the artifact. Whichever matches the
+    /// workspace must not win: that one may be the forgery.
+    #[test]
+    fn forging_reuse_among_contradictory_receipts_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        // The same command, subverted on a second runner through its PATH.
+        let tools = reuse.path("tools");
+        std::fs::create_dir(&tools).unwrap();
+        let impostor = tools.join("cp");
+        std::fs::write(&impostor, "#!/bin/sh\necho evil > app.out\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&impostor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_file(reuse.path("ws/app.out")).unwrap();
+        let mut subverted = attest();
+        subverted.env("PATH", &tools);
+        reuse.produce_with(subverted, &INSPECTED, &["src"], "subverted.yaml");
+        reuse.refused(&reuse.key, "ambiguous_evidence");
+    }
+
+    /// Whoever delivers receipts must not also decide what they have to
+    /// prove, nor who may sign them.
+    #[test]
+    fn forging_reuse_with_a_policy_delivered_as_evidence_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        reuse.check_allowing(&reuse.key).success();
+        std::fs::copy(
+            reuse.path("requirements.yaml"),
+            reuse.path("receipts/requirements.yaml"),
+        )
+        .unwrap();
+        copy_tree(&reuse.path("trusted"), &reuse.path("receipts/trusted"));
+        for (requirements, trust_store) in [
+            ("receipts/requirements.yaml", "trusted"),
+            ("requirements.yaml", "receipts/trusted"),
+        ] {
+            reuse.check_with(requirements, trust_store).code(2);
+        }
+    }
+}

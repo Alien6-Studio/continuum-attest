@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:continuum-attest:step-requirements:v1",
+  "title": "Attest step requirements v1",
+  "description": "What a verifier requires of each step before attest check calls it proven. The command also refuses what a schema cannot express: duplicate step names, overlapping paths, an output declared by two steps, and paths with more than one spelling.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "steps"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "command",
+          "inputs",
+          "outputs",
+          "allowed_keys"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "command": {
+            "type": "array",
+            "description": "Exact argument vector. It is compared, never executed.",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "inputs": {
+            "type": "array",
+            "description": "Everything the step depends on, build context descriptors included.",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/definitions/path"
+            }
+          },
+          "outputs": {
+            "type": "array",
+            "description": "What the step produces. An empty list declares that it produces nothing.",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/definitions/path"
+            }
+          },
+          "allowed_keys": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^/]"
+    }
+  }
+}

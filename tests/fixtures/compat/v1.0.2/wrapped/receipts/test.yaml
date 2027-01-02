@@ -1,0 +1,74 @@
+schema_version: 3
+pipeline_hash: 659e44a4425d324e89390974ff56387b2addfc76baae7eb5d0117bec9c7222a0
+steps:
+- name: test
+  input_hash: 418917ab185f44ec3518b17ada09779718efcf9b61ba4aa6171aa3170db63e2c
+  output_hash: 95aba9c3ec14d9c6acb31a2dd401aff1b5fb3a913a0dbd59ec602fc683a6732d
+  duration_secs: 0
+  exit_code: 0
+  cache_hit: false
+  stdout: ''
+  stderr: ''
+timestamp: 2027-01-02T12:41:13.907547Z
+total_duration_secs: 0
+signature: 01b39b07570e73c9a2b476d801a89d8bb3647ff98f12166bd7df2a78b2a02396c422ef9afb65b4591cbfec7bf98e47c1eb17203e2df5d9393b0daa4bdf80380a
+signer_public_key: 3e14012a610f82409d13aaf9a4e75fd7c3c9477a2984554331b8020f856f97f1
+attest_version: 1.0.2
+causal_events:
+- c4d9039eb46723cf88e2af2d323b30e644025995ba80d6d2772f22a4fbc5e3a0
+causal_chain_hash: c4d9039eb46723cf88e2af2d323b30e644025995ba80d6d2772f22a4fbc5e3a0
+provenance:
+  invocation_id: 151accab-5771-4ead-9e7f-3ea19394de2b
+  started_at: 2027-01-02T12:41:13.905116Z
+  pipeline_name: test
+  source: null
+  runner_os: macos
+  runner_arch: aarch64
+  ci: null
+  steps:
+  - name: test
+    needs: []
+    command_hash: 73d89f80fedfc1f3626d377710c963a02be45d6988b5f2d53dbbdbd2b3e792c8
+    inputs:
+    - src
+    - toolchain.txt
+    outputs: []
+  artifacts: []
+  execution:
+    mode: wrapped
+    command:
+    - grep
+    - -q
+    - hello
+    - src/message.txt
+isolation:
+  mode: none
+  platform: macos
+  controls:
+  - name: network
+    status: not-enforced
+    detail: steps run as ordinary processes
+  - name: filesystem
+    status: not-enforced
+    detail: steps see the whole filesystem
+  - name: capabilities
+    status: not-enforced
+    detail: steps keep the runner's privileges
+  - name: environment
+    status: not-enforced
+    detail: the runner's environment is inherited
+  - name: memory
+    status: not-enforced
+    detail: no limit
+  - name: open-files
+    status: not-enforced
+    detail: no limit
+  - name: cpu
+    status: not-enforced
+    detail: no limit
+  - name: timeout
+    status: not-enforced
+    detail: no limit
+  - name: inputs
+    status: not-enforced
+    detail: declared inputs held read-only and rehashed after execution; the same user can restore write permissions, so transient changes are not prevented

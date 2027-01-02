@@ -557,6 +557,10 @@ To recompute a wrapped receipt's command identity and declared input/output
 hashes without `attest.yaml`, see [Wrapped recomputation](wrapped-recomputation.md).
 Deliver the input source files as well as the archive's output artifacts.
 
+To find out which steps earlier receipts already cover, see
+[`attest check`](specifications/attest-check-v1.md). The GitHub action and the
+GitLab component do not call it: they still run every command.
+
 ## Equivalent commands without a CI template
 
 This is also the path for disconnected local producers; omit identity signing

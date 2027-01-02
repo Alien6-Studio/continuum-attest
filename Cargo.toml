@@ -141,6 +141,11 @@ name = "pipeline_performance"
 path = "tests/benchmarks/pipeline_performance.rs"
 harness = false
 
+[[bench]]
+name = "check_evidence"
+path = "tests/benchmarks/check_evidence.rs"
+harness = false
+
 [dev-dependencies.criterion]
 version = "0.5"
 features = ["html_reports"]
