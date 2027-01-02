@@ -49,6 +49,10 @@ running a step again. It exits with `1` when a step is not proven, and refuses
 any revoked key, whatever the receipt's date. Its
 [contract](specifications/attest-check-v1.md) is separate.
 
+`attest diff` decides nothing: it [compares](specifications/attest-diff-v1.md)
+two receipts, trusted or not. `attest evidence restore` applies the rules of
+`attest evidence verify`, and writes files only when they pass.
+
 ## What you control
 
 - **Your trust store.** Keep it apart from what the supplier sends. A key

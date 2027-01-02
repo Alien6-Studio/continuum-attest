@@ -55,7 +55,7 @@ fn git(workspace: &Path, args: &[&str]) -> Result<String, GitFailure> {
 /// What the collection could establish about the source. Never serialized:
 /// it explains a receipt to the developer and is not evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GitDiagnostic {
+pub(crate) enum GitDiagnostic {
     Complete,
     GitUnavailable,
     WorkspaceNotRepository,
@@ -69,46 +69,57 @@ enum GitDiagnostic {
 }
 
 impl GitDiagnostic {
-    /// Fixed texts only: nothing read from Git, the environment or the
-    /// file system may reach a CI log through a diagnostic.
-    fn message(self) -> Option<&'static str> {
+    /// What is wrong, and what to do about it. Fixed texts only: nothing
+    /// read from Git, the environment or the file system may reach a CI log
+    /// through a diagnostic.
+    pub(crate) fn explain(self) -> Option<(&'static str, &'static str)> {
         Some(match self {
             Self::Complete => return None,
-            Self::GitUnavailable => {
-                "git is not installed or is not available on PATH. \
-                 Install Git in the CI runner or build image before running attest. \
-                 Checks that need a source revision may be unavailable."
-            }
-            Self::WorkspaceNotRepository => {
-                "no Git repository was found in the selected workspace. \
-                 Check that the repository is checked out before running attest \
-                 and that the workspace points to the checkout. \
-                 Checks that need a source revision may be unavailable."
-            }
-            Self::RevisionUnavailable => {
-                "HEAD does not resolve to a commit. \
-                 Check that the workspace contains a checked-out revision. \
-                 Checks that need a source revision may be unavailable."
-            }
-            Self::RevisionReadFailed => {
-                "Git could not read the source revision, for an undetermined reason. \
-                 Check that `git rev-parse HEAD` succeeds in the workspace \
-                 for the user running attest. \
-                 Checks that need a source revision may be unavailable."
-            }
-            Self::RepositoryUnavailable => {
-                "the source commit is recorded but remote.origin.url is missing. \
-                 Configure the origin remote if repository identification is required."
-            }
-            Self::RepositoryUnsupported => {
+            Self::GitUnavailable => (
+                "git is not installed or is not available on PATH.",
+                "Install Git in the CI runner or build image before running attest.",
+            ),
+            Self::WorkspaceNotRepository => (
+                "no Git repository was found in the selected workspace.",
+                "Check that the repository is checked out before running attest \
+                 and that the workspace points to the checkout.",
+            ),
+            Self::RevisionUnavailable => (
+                "HEAD does not resolve to a commit.",
+                "Check that the workspace contains a checked-out revision.",
+            ),
+            Self::RevisionReadFailed => (
+                "Git could not read the source revision, for an undetermined reason.",
+                "Check that `git rev-parse HEAD` succeeds in the workspace \
+                 for the user running attest.",
+            ),
+            Self::RepositoryUnavailable => (
+                "the source commit is recorded but remote.origin.url is missing.",
+                "Configure the origin remote if repository identification is required.",
+            ),
+            Self::RepositoryUnsupported => (
                 "the source commit is recorded but the origin URL cannot be recorded \
-                 in a supported form. Check the repository remote configuration."
-            }
-            Self::RepositoryReadFailed => {
+                 in a supported form.",
+                "Check the repository remote configuration.",
+            ),
+            Self::RepositoryReadFailed => (
                 "the source commit is recorded but Git could not read the origin remote, \
-                 for an undetermined reason. Check the repository remote configuration."
-            }
+                 for an undetermined reason.",
+                "Check the repository remote configuration.",
+            ),
         })
+    }
+
+    fn message(self) -> Option<String> {
+        let (reason, remediation) = self.explain()?;
+        let consequence = match self {
+            Self::GitUnavailable
+            | Self::WorkspaceNotRepository
+            | Self::RevisionUnavailable
+            | Self::RevisionReadFailed => " Checks that need a source revision may be unavailable.",
+            _ => "",
+        };
+        Some(format!("{reason} {remediation}{consequence}"))
     }
 }
 
@@ -208,9 +219,10 @@ fn numeric_env(name: &str) -> Option<String> {
         .ok()
         .filter(|v| !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_digit()))
 }
-/// The source as Git reports it, and how complete that is. Values Git cannot
-/// establish stay absent: CI variables never stand in for them.
-fn source(workspace: &Path) -> (Option<SourceInfo>, Outcome) {
+/// The commit and the recordable origin as Git reports them, and how complete
+/// that is. Values Git cannot establish stay absent: CI variables never stand
+/// in for them.
+fn revision(workspace: &Path) -> (Option<(String, Option<String>)>, Outcome) {
     let commit = match git(workspace, &["rev-parse", "HEAD"]) {
         Ok(commit) => commit,
         Err(failure) => {
@@ -233,18 +245,72 @@ fn source(workspace: &Path) -> (Option<SourceInfo>, Outcome) {
         (None, Err(GitFailure::Exit(GIT_KEY_NOT_SET))) => GitDiagnostic::RepositoryUnavailable,
         (None, Err(_)) => GitDiagnostic::RepositoryReadFailed,
     };
-    let source = SourceInfo {
+    (Some((commit, repository)), Outcome::Settled(diagnostic))
+}
+
+fn branch(workspace: &Path) -> Option<String> {
+    git(workspace, &["symbolic-ref", "--short", "-q", "HEAD"]).ok()
+}
+
+fn source(workspace: &Path) -> (Option<SourceInfo>, Outcome) {
+    let (found, outcome) = revision(workspace);
+    let source = found.map(|(commit, repository)| SourceInfo {
         repository,
         commit,
-        branch: git(workspace, &["symbolic-ref", "--short", "-q", "HEAD"]).ok(),
+        branch: branch(workspace),
         tracked_dirty: !git(
             workspace,
             &["status", "--porcelain", "--untracked-files=no"],
         )
         .unwrap_or_else(|_| "unknown".into())
         .is_empty(),
-    };
-    (Some(source), Outcome::Settled(diagnostic))
+    });
+    (source, outcome)
+}
+
+/// What a receipt made in `workspace` now could say about its source.
+pub(crate) struct Inspection {
+    pub(crate) commit: Option<String>,
+    pub(crate) repository: Option<String>,
+    /// Absent when HEAD is detached, as in most CI checkouts.
+    pub(crate) branch: Option<String>,
+    pub(crate) diagnostic: GitDiagnostic,
+    pub(crate) ci: Option<CiInfo>,
+}
+
+/// The same questions a run puts to Git, without the worktree status: that
+/// one reads every tracked file through the repository's own filters, which
+/// are commands.
+pub(crate) fn inspect(workspace: &Path) -> Inspection {
+    let (found, outcome) = revision(workspace);
+    let (commit, repository) = found.map_or((None, None), |(commit, repository)| {
+        (Some(commit), repository)
+    });
+    Inspection {
+        branch: commit.as_ref().and_then(|_| branch(workspace)),
+        commit,
+        repository,
+        diagnostic: diagnose(workspace, outcome),
+        ci: ci_info(),
+    }
+}
+
+fn ci_info() -> Option<CiInfo> {
+    if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
+        Some(CiInfo {
+            provider: "github".into(),
+            run_id: numeric_env("GITHUB_RUN_ID"),
+            job_id: None,
+        })
+    } else if std::env::var("GITLAB_CI").as_deref() == Ok("true") {
+        Some(CiInfo {
+            provider: "gitlab".into(),
+            run_id: numeric_env("CI_PIPELINE_ID"),
+            job_id: numeric_env("CI_JOB_ID"),
+        })
+    } else {
+        None
+    }
 }
 
 pub fn collect(
@@ -261,23 +327,7 @@ fn gather(
     deterministic: bool,
 ) -> (ExecutionProvenance, Outcome) {
     let (source, outcome) = source(workspace);
-    let ci = if deterministic {
-        None
-    } else if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
-        Some(CiInfo {
-            provider: "github".into(),
-            run_id: numeric_env("GITHUB_RUN_ID"),
-            job_id: None,
-        })
-    } else if std::env::var("GITLAB_CI").as_deref() == Ok("true") {
-        Some(CiInfo {
-            provider: "gitlab".into(),
-            run_id: numeric_env("CI_PIPELINE_ID"),
-            job_id: numeric_env("CI_JOB_ID"),
-        })
-    } else {
-        None
-    };
+    let ci = if deterministic { None } else { ci_info() };
     let provenance = ExecutionProvenance {
         invocation_id: (!deterministic).then(|| uuid::Uuid::new_v4().to_string()),
         started_at: (!deterministic).then(UtcTime::now),

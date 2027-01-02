@@ -32,7 +32,8 @@ undeclared inputs.
 
 To ask the same question of several steps at once, against requirements you
 wrote rather than against the receipt's own declarations, use
-[`attest check`](specifications/attest-check-v1.md).
+[`attest check`](specifications/attest-check-v1.md). To see which aspect or
+file changed, use [`attest diff`](specifications/attest-diff-v1.md).
 
 ## Command and execution identity
 

@@ -29,6 +29,8 @@ identified by `urn:continuum-attest:verification-result:v1`. The identifier
 belongs to the published schema. Instances retain their existing fields.
 `attest check` has its own [contract](attest-check-v1.md), with a schema for
 the requirements it reads and one for the report it prints.
+So have [`attest diff`](attest-diff-v1.md) and
+[`attest doctor`](attest-doctor-v1.md) for their reports.
 Archive and interoperability results have separate contracts. A breaking
 change to a versioned output requires a new output schema and a major CLI
 release under section 4, independently of any evidence format change.

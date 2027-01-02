@@ -1,0 +1,452 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:continuum-attest:diff-result:v1",
+  "title": "Attest receipt comparison v1",
+  "description": "The one document attest diff --format json prints: a report (exit 0 or 1) or an error (exit 2).",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/report"
+    },
+    {
+      "$ref": "#/definitions/error"
+    }
+  ],
+  "definitions": {
+    "status": {
+      "enum": [
+        "same",
+        "changed",
+        "undetermined",
+        "not_compared"
+      ]
+    },
+    "reason": {
+      "description": "The word attest check uses for this difference, or null.",
+      "enum": [
+        "command_mismatch",
+        "declaration_mismatch",
+        "input_modified",
+        "input_missing",
+        "output_modified",
+        "output_missing",
+        "execution_failed",
+        "recomputation_incomplete",
+        null
+      ]
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "digest",
+        "key_id",
+        "verification",
+        "detail"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^blake3:[0-9a-f]{64}$"
+        },
+        "key_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verification": {
+          "enum": [
+            "trusted",
+            "not_trusted",
+            "not_evaluated"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason",
+        "base_arguments",
+        "other_arguments",
+        "differing_positions"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/definitions/status"
+        },
+        "reason": {
+          "$ref": "#/definitions/reason"
+        },
+        "base_arguments": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other_arguments": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "differing_positions": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "base": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "other": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason",
+        "base_digest",
+        "other_digest",
+        "files",
+        "detail"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/definitions/status"
+        },
+        "reason": {
+          "$ref": "#/definitions/reason"
+        },
+        "base_digest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "other_digest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "change"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "change": {
+                    "enum": [
+                      "added",
+                      "removed",
+                      "modified"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "text": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason",
+        "base",
+        "other"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/definitions/status"
+        },
+        "reason": {
+          "$ref": "#/definitions/reason"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "other": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "texts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason",
+        "base",
+        "other"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/definitions/status"
+        },
+        "reason": {
+          "$ref": "#/definitions/reason"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "other": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "number": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason",
+        "base",
+        "other"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/definitions/status"
+        },
+        "reason": {
+          "$ref": "#/definitions/reason"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "other": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "verdict",
+        "base",
+        "other",
+        "content",
+        "provenance"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "verdict": {
+          "enum": [
+            "same",
+            "different"
+          ]
+        },
+        "base": {
+          "$ref": "#/definitions/receipt"
+        },
+        "other": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/receipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "content": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "step",
+            "command",
+            "declared_inputs",
+            "declared_outputs",
+            "inputs",
+            "outputs",
+            "exit_code"
+          ],
+          "properties": {
+            "step": {
+              "$ref": "#/definitions/text"
+            },
+            "command": {
+              "$ref": "#/definitions/command"
+            },
+            "declared_inputs": {
+              "$ref": "#/definitions/texts"
+            },
+            "declared_outputs": {
+              "$ref": "#/definitions/texts"
+            },
+            "inputs": {
+              "$ref": "#/definitions/files"
+            },
+            "outputs": {
+              "$ref": "#/definitions/files"
+            },
+            "exit_code": {
+              "$ref": "#/definitions/number"
+            }
+          }
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "signer",
+                "differing_fields"
+              ],
+              "properties": {
+                "signer": {
+                  "$ref": "#/definitions/text"
+                },
+                "differing_fields": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subject",
+        "verdict",
+        "error",
+        "detail"
+      ],
+      "properties": {
+        "subject": {
+          "type": "string"
+        },
+        "verdict": {
+          "const": "error"
+        },
+        "error": {
+          "enum": [
+            "operational",
+            "resource-limit"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

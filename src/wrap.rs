@@ -81,6 +81,16 @@ pub struct WrapReport {
     pub error: Option<String>,
 }
 
+/// Files a wrapped execution leaves beside its receipt, if asked to.
+#[derive(Debug, Clone, Default)]
+pub struct WrapFiles {
+    /// Build and evidence outcomes, as a [`WrapReport`].
+    pub report: Option<PathBuf>,
+    /// The text whose digest is the receipt's input hash. The receipt does
+    /// not carry it; `attest diff` needs it to name the inputs that changed.
+    pub input_manifest: Option<PathBuf>,
+}
+
 /// Execute `command` in the workspace and append a single-step receipt.
 /// Operational errors return `Err` unless a failed build's code takes priority.
 pub fn run_wrap(command: &[String], options: &WrapOptions) -> Result<i32> {
@@ -94,20 +104,33 @@ pub fn run_wrap_with_report(
     options: &WrapOptions,
     report_path: Option<&Path>,
 ) -> Result<i32> {
+    let files = WrapFiles {
+        report: report_path.map(Path::to_path_buf),
+        input_manifest: None,
+    };
+    run_wrap_with_files(command, options, &files)
+}
+
+/// [`run_wrap_with_report`], leaving the files `files` names.
+pub fn run_wrap_with_files(
+    command: &[String],
+    options: &WrapOptions,
+    files: &WrapFiles,
+) -> Result<i32> {
     let mut report = WrapReport {
         build_exit_code: None,
         evidence_status: "failed".into(),
         receipt: None,
         error: None,
     };
-    let result = run_wrap_inner(command, options, &mut report);
+    let result = run_wrap_inner(command, options, files, &mut report);
     if let Err(error) = &result {
         report.error = Some(format!("{error:#}"));
     }
     if report.evidence_status == "failed" && report.error.is_none() {
         report.error = Some("attestation incomplete; see stderr".into());
     }
-    let reporting = report_path.map_or(Ok(()), |path| {
+    let reporting = files.report.as_deref().map_or(Ok(()), |path| {
         let bytes = serde_json::to_vec_pretty(&report)?;
         std::fs::write(path, bytes)
             .with_context(|| format!("cannot write wrap report {}", path.display()))
@@ -193,6 +216,7 @@ fn sign_and_timestamp(receipt: Receipt, options: &WrapOptions) -> Result<Receipt
 fn run_wrap_inner(
     command: &[String],
     options: &WrapOptions,
+    files: &WrapFiles,
     report: &mut WrapReport,
 ) -> Result<i32> {
     let (first, rest) = match command.split_first() {
@@ -224,19 +248,26 @@ fn run_wrap_inner(
 
     let guard = crate::executor::InputGuard::hold(&options.workspace, &options.inputs)?;
     let input_permissions_held = guard.enforced();
-    let input_hash = match crate::hashing::hash_inputs(
+    let input_manifest = match crate::hashing::input_manifest(
         &options.workspace,
         &options.name,
         &run_string,
         &options.inputs,
     ) {
-        Ok(hash) => hash,
+        Ok(manifest) => manifest,
         Err(err) => {
             eprintln!("error: attestation failed: {err}");
             report.error = Some(err.to_string());
             return Ok(1);
         }
     };
+    let input_hash = blake3::hash(input_manifest.as_bytes()).to_hex().to_string();
+    // Before the command starts: a build must not run only to end without the
+    // file it was asked to leave.
+    if let Some(path) = &files.input_manifest {
+        std::fs::write(path, &input_manifest)
+            .with_context(|| format!("cannot write input manifest {}", path.display()))?;
+    }
 
     let started = Instant::now();
     let mut child = match Command::new(first)

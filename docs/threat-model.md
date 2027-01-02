@@ -223,6 +223,19 @@ and what it does **not** establish.
   compromised runner can cover a build that should not be reused; allow as few
   keys as the step needs.
 
+#### Restoring packaged outputs
+
+`attest evidence restore` writes the outputs of an accepted package to disk.
+
+- **Establishes:** the files written are the bytes the signed receipt records,
+  in a directory that did not exist. **Detects** an untrusted signer, altered
+  bytes, paths that collide on this file system, links, and paths named
+  `.attest` or `.git`, which could plant keys or hooks.
+- **Assumes:** nobody else writes in the parent directory during the restore,
+  and the trust store comes from the recipient.
+- **Does not establish:** that the outputs are safe to run, nor that they
+  still match the current sources. Run `attest check` for the latter.
+
 ### 4.5 Capsule
 
 - **Establishes:** the step is bound to a digest-pinned OCI image and a manifest

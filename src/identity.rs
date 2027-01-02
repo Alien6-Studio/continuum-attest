@@ -283,11 +283,11 @@ fn verify_blob_bytes(
     })
 }
 
-fn cosign_binary() -> Result<PathBuf> {
+pub(crate) fn cosign_binary() -> Result<PathBuf> {
     which::which("cosign").context("workflow identity requires cosign 3 on PATH")
 }
 
-fn check_cosign_version(cosign: &Path) -> Result<()> {
+pub(crate) fn check_cosign_version(cosign: &Path) -> Result<()> {
     let output = Command::new(cosign).arg("version").output()?;
     if !output.status.success() {
         bail!("cannot determine cosign version; workflow identity requires cosign 3");

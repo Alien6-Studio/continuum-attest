@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use crate::hashing::{FileDigests, HashingError};
 use crate::storage::{ExecutionDescriptor, Receipt};
 use crate::utc::UtcTime;
-use crate::verify::{CheckStatus, Divergence, KeyTrust, VerifyOptions, WrappedWorkspace};
+use crate::verify::{
+    CheckStatus, Divergence, KeyTrust, ReceiptVerdict, VerifyOptions, WrappedWorkspace,
+};
 
 /// JSON Schema for a requirements file.
 pub const REQUIREMENTS_JSON_SCHEMA: &str =
@@ -81,6 +83,42 @@ impl Requirements {
             serde_yaml::from_value(value).context("invalid requirements")?;
         requirements.validate()?;
         Ok(requirements)
+    }
+
+    /// Read a requirements file, within [`MAX_REQUIREMENTS_BYTES`].
+    pub fn read(path: &Path) -> Result<Self> {
+        let content =
+            crate::verify::read_bounded(path, MAX_REQUIREMENTS_BYTES, "requirements file")
+                .with_context(|| format!("cannot read {}", path.display()))?;
+        Self::from_yaml(&content).with_context(|| format!("cannot use {}", path.display()))
+    }
+
+    /// The step of that exact name. Every way of naming a step goes through
+    /// here, so running one and checking one cannot resolve it differently.
+    pub fn step(&self, name: &str) -> Result<&StepRequirement> {
+        self.steps
+            .iter()
+            .find(|step| step.name == name)
+            .with_context(|| {
+                let known: Vec<String> = self
+                    .steps
+                    .iter()
+                    .map(|step| format!("'{}'", step.name))
+                    .collect();
+                format!(
+                    "the requirements define no step '{}' (defined: {})",
+                    name.escape_debug(),
+                    known.join(", ")
+                )
+            })
+    }
+
+    /// The same requirements, narrowed to one step. The whole file has been
+    /// validated by then: a contradiction elsewhere in it is not hidden.
+    pub fn select(mut self, name: &str) -> Result<Self> {
+        let step = self.step(name)?.clone();
+        self.steps = vec![step];
+        Ok(self)
     }
 
     fn validate(&self) -> Result<()> {
@@ -172,7 +210,7 @@ fn validate_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn overlap(left: &str, right: &str) -> bool {
+pub(crate) fn overlap(left: &str, right: &str) -> bool {
     Path::new(left).starts_with(right) || Path::new(right).starts_with(left)
 }
 
@@ -379,9 +417,29 @@ pub fn require_independent(what: &str, path: &Path, receipts: &Path) -> Result<(
     Ok(())
 }
 
+/// The first check, by name and detail, that keeps a receipt from being
+/// relied on.
+pub(crate) fn unmet_check(verdict: &ReceiptVerdict) -> Option<(&str, &str)> {
+    // Named one by one: a check that was skipped, or is not there at all,
+    // established nothing.
+    for name in ["signature", "schema", "consistency"] {
+        let check = verdict.checks.iter().find(|check| check.name == name);
+        if !check.is_some_and(|check| check.status == CheckStatus::Pass) {
+            let detail = check.map_or("the check did not run", |check| check.detail.as_str());
+            return Some((name, detail));
+        }
+    }
+    // A timestamp is optional, so skipped is fine there; failed is not.
+    verdict
+        .checks
+        .iter()
+        .find(|check| check.status == CheckStatus::Fail)
+        .map(|check| (check.name.as_str(), check.detail.as_str()))
+}
+
 /// A store that cannot be read must not look like a store that trusts
 /// nobody, and is refused even when no receipt would have needed it.
-fn require_readable_trust_store(options: &VerifyOptions, store: &Path) -> Result<()> {
+pub(crate) fn require_readable_trust_store(options: &VerifyOptions, store: &Path) -> Result<()> {
     let context = || format!("cannot load trust store {}", store.display());
     crate::verify::key_trust_status(options, "").with_context(context)?;
     crate::trust::accepted_bundles(store).with_context(context)?;
@@ -791,27 +849,13 @@ impl StepEvaluation<'_> {
                 &format!("key {key_id} is not allowed for this step"),
             );
         }
-        // Named one by one: a check that was skipped, or is not there at all,
-        // established nothing.
-        for name in ["signature", "schema", "consistency"] {
-            let check = verdict.checks.iter().find(|check| check.name == name);
-            if !check.is_some_and(|check| check.status == CheckStatus::Pass) {
-                let reason = if name == "signature" {
-                    Reason::SignatureInvalid
-                } else {
-                    Reason::UnusableReceipt
-                };
-                let detail = check.map_or("the check did not run", |check| check.detail.as_str());
-                return refuse(reason, detail);
-            }
-        }
-        // A timestamp is optional, so skipped is fine there; failed is not.
-        if let Some(failed) = verdict
-            .checks
-            .iter()
-            .find(|check| check.status == CheckStatus::Fail)
-        {
-            return refuse(Reason::UnusableReceipt, &failed.detail);
+        if let Some((name, detail)) = unmet_check(&verdict) {
+            let reason = if name == "signature" {
+                Reason::SignatureInvalid
+            } else {
+                Reason::UnusableReceipt
+            };
+            return refuse(reason, detail);
         }
         Ok(Ok(ReceiptIdentity {
             file: file.clone(),

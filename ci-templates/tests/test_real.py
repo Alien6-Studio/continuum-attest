@@ -23,8 +23,9 @@ RUNNER = ROOT / "ci-templates/github/attest-action/run.py"
 BINARY = os.environ.get("ATTEST_REAL_BINARY")
 
 
-@unittest.skipUnless(BINARY, "set ATTEST_REAL_BINARY for real CLI and TLS publication tests")
-class RealIntegrationTests(unittest.TestCase):
+class RealCase(unittest.TestCase):
+    """A workspace, a signing key, the real CLI and an HTTPS package registry."""
+
     @classmethod
     def setUpClass(cls):
         cls.authority = tempfile.TemporaryDirectory(prefix="attest-ci-tls-")
@@ -88,7 +89,9 @@ class RealIntegrationTests(unittest.TestCase):
                     "CI_SERVER_URL": origin, "CI_PROJECT_ID": "42", "CI_JOB_ID": "1234",
                     "CI_JOB_TOKEN": "public-test-only", "SSL_CERT_FILE": str(self.cert)}
         for name in ("GITHUB_OUTPUT", "ATTEST_KEYS_DIR", "ATTEST_EXTRA_ARGS", "ATTEST_TRUST_STORE",
-                     "ATTEST_IDENTITY_POLICY"):
+                     "ATTEST_IDENTITY_POLICY", "ATTEST_REQUIREMENTS", "ATTEST_REUSE", "ATTEST_REUSE_RECEIPTS",
+                     "ATTEST_EVIDENCE_MODE", "ATTEST_LOG_PUBLICATION_POLICY", "ATTEST_LOG_CONFIG",
+                     "GITHUB_STEP_SUMMARY", "GITHUB_WORKSPACE", "CI_PROJECT_DIR"):
             self.env.pop(name, None)
 
     def run_case(self, expected, **changes):
@@ -100,6 +103,9 @@ class RealIntegrationTests(unittest.TestCase):
         self.assertEqual(status["exit_code"], expected)
         return status
 
+
+@unittest.skipUnless(BINARY, "set ATTEST_REAL_BINARY for real CLI and TLS publication tests")
+class RealIntegrationTests(RealCase):
     def test_published_archive_contains_the_real_build_and_verifies(self):
         status = self.run_case(0)
         self.assertEqual(status["build_exit_code"], 0)

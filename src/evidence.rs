@@ -1,6 +1,7 @@
 //! Release handoff: a signed receipt, its output bytes, and optionally a
 //! Sigstore workflow bundle. Verification never extracts archive paths or
-//! imports trust from the sender. Referenced capsule manifests and causal
+//! imports trust from the sender; only `restore` writes outputs, and only
+//! those a passing verification has just covered. Referenced capsule manifests and causal
 //! events are included without depending on the producer's workspace.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,6 +15,9 @@ use crate::storage::{ArtifactInfo, Receipt};
 use crate::verify::{Check, CheckStatus, Policy, ReceiptVerdict, Requirement, VerifyOptions};
 
 mod proofs;
+mod restore;
+
+pub use restore::{restore, Restoration, RestoredFile, RestoredFiles};
 
 pub const EVIDENCE_FORMAT: &str = "attest-evidence/v2";
 pub const EVIDENCE_PUBLICATION_FORMAT: &str = "attest-evidence/v3";
@@ -455,10 +459,35 @@ pub fn verify_with_policy_and_log(
     log_material: &crate::publication::record::VerificationMaterial<'_>,
 ) -> Result<ReceiptVerdict> {
     let entries = crate::archive::read_archive(archive)?;
-    let files: BTreeMap<_, _> = entries
+    assess(
+        &contents(&entries),
+        &archive.display().to_string(),
+        trust_store,
+        identity_policy,
+        artifact_root,
+        policy,
+        log_material,
+    )
+}
+
+fn contents(entries: &[ArchiveEntry]) -> BTreeMap<&str, &[u8]> {
+    entries
         .iter()
-        .map(|e| (e.path.as_str(), e.bytes.as_slice()))
-        .collect();
+        .map(|entry| (entry.path.as_str(), entry.bytes.as_slice()))
+        .collect()
+}
+
+/// Judge archive contents already in memory, so that a caller acting on the
+/// verdict acts on the very bytes it covers.
+fn assess(
+    files: &BTreeMap<&str, &[u8]>,
+    subject: &str,
+    trust_store: &Path,
+    identity_policy: Option<&crate::identity::IdentityPolicy>,
+    artifact_root: Option<&Path>,
+    policy: &Policy,
+    log_material: &crate::publication::record::VerificationMaterial<'_>,
+) -> Result<ReceiptVerdict> {
     let manifest: Manifest = serde_json::from_slice(
         files
             .get("manifest.json")
@@ -487,12 +516,8 @@ pub fn verify_with_policy_and_log(
             required: handoff_requirements(policy, identity_policy),
         },
     };
-    let mut verdict = crate::verify::verify_receipt_bytes(
-        receipt_bytes,
-        &archive.display().to_string(),
-        &options,
-    )?;
-    let checked = check_contents(&manifest, receipt_bytes, &files, artifact_root);
+    let mut verdict = crate::verify::verify_receipt_bytes(receipt_bytes, subject, &options)?;
+    let checked = check_contents(&manifest, receipt_bytes, files, artifact_root);
     verdict.checks.push(match checked {
         Ok(()) => Check {
             name: "artifacts".into(),
@@ -506,7 +531,7 @@ pub fn verify_with_policy_and_log(
         },
     });
     if let Ok(receipt) = serde_yaml::from_slice::<Receipt>(receipt_bytes) {
-        verdict.checks.extend(proofs::assess(&receipt, &files));
+        verdict.checks.extend(proofs::assess(&receipt, files));
     }
     verdict.identity = Some(crate::identity::IdentityOutcome {
         required: identity_policy.cloned(),
@@ -518,7 +543,7 @@ pub fn verify_with_policy_and_log(
         },
     });
     if let Some(policy) = identity_policy {
-        let checked = archived_identity(&files, receipt_bytes, policy);
+        let checked = archived_identity(files, receipt_bytes, policy);
         verdict.checks.push(match checked {
             Ok(verified) => {
                 if let Some(identity) = &mut verdict.identity {

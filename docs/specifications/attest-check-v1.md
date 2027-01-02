@@ -14,6 +14,7 @@ attest check --requirements requirements.yaml --workspace . \
 ```
 
 `--workspace` defaults to the current directory and `--format` to `text`.
+`--step NAME` checks that step only; the whole file must still be valid.
 
 ## 1. Requirements
 
@@ -54,6 +55,29 @@ A file is refused, with exit code `2`, when its `schema_version` is not `1`,
 when a field is unknown, missing or written twice, when two steps have the same
 name, when two paths of a step overlap, or when two steps declare the same
 output or one under the other.
+
+### Run a step as it is defined
+
+Typing the same command and declarations twice, once in the requirements and
+once for `attest run --wrap`, invites a mismatch. Run the definition instead:
+
+```sh
+attest step run test --requirements requirements.yaml --sign --key "$key"
+```
+
+It is `attest run --wrap` with the step's `name`, `command`, `inputs` and
+`outputs`, and gives the same receipt. It runs the one step you name, from the
+requirements file you name, and nothing is looked up elsewhere. There is no
+option to change part of a definition. `command` is executed directly: a step
+that needs a shell says so, `[sh, -c, "make && make test"]`, and that is a
+different command from `[make, test]`. `attest check` never executes anything.
+
+`attest step show test --requirements requirements.yaml --format json` prints
+the definition without running it: `schema_version`, `name`, `command`,
+`inputs` and `outputs`. Both commands refuse an unknown step with exit code `2`.
+
+Whoever can change the requirements can change the command: `attest step run`
+deserves the care you give to any script of the project.
 
 ### Build context
 
@@ -168,7 +192,7 @@ When no receipt fits, the reason is that of the one that came closest.
 | --- | --- |
 | `0` | Every step is proven. |
 | `1` | At least one step is not. An empty receipts directory is this case. |
-| `2` | The question could not be asked: invalid requirements, an unreadable trust store, or a workspace or receipts directory that does not exist. |
+| `2` | The question could not be asked: invalid requirements, an unknown `--step`, an unreadable trust store, or a workspace or receipts directory that does not exist. |
 
 On exit `2`, `--format json` prints an error record instead of a report:
 
@@ -179,6 +203,11 @@ On exit `2`, `--format json` prints an error record instead of a report:
 An invalid command line exits with `2` and a message on stderr only. Only
 `0` allows all the steps to be reused. To decide step by step on exit `1`, read
 `decision` in the report; never do so on exit `2`.
+
+To see what changed since a receipt, file by file, use
+[`attest diff`](attest-diff-v1.md). When the artifact is missing, and an
+evidence package holds it, [restore it](../evidence-format.md#restoring-the-outputs)
+and check again.
 
 ## 4. Limits
 

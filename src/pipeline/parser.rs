@@ -47,11 +47,16 @@ pub struct AttestationConfig {
 
 impl Pipeline {
     pub async fn load(path: &str) -> Result<Self> {
+        Self::read(path.as_ref())
+    }
+
+    /// [`Pipeline::load`], for callers outside an async runtime.
+    pub(crate) fn read(path: &std::path::Path) -> Result<Self> {
         let content = fs::read_to_string(path)
-            .with_context(|| format!("Failed to read pipeline file: {}", path))?;
+            .with_context(|| format!("Failed to read pipeline file: {}", path.display()))?;
 
         let pipeline: Pipeline = serde_yaml::from_str(&content)
-            .with_context(|| format!("Failed to parse pipeline file: {}", path))?;
+            .with_context(|| format!("Failed to parse pipeline file: {}", path.display()))?;
 
         pipeline.validate()?;
         Ok(pipeline)

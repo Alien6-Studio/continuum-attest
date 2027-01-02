@@ -1010,6 +1010,12 @@ fn entry_trust(entry: &crate::keys::TrustEntry) -> KeyTrust {
 
 /// Legacy loose files: raw 32-byte or hex-64 content, always trusted.
 fn loose_file_holds_key(store: &Path, public_key_hex: &str) -> Result<bool> {
+    Ok(loose_keys(store)?.iter().any(|key| key == public_key_hex))
+}
+
+/// Every key held by a loose file of the store, in hex.
+pub(crate) fn loose_keys(store: &Path) -> Result<Vec<String>> {
+    let mut keys = Vec::new();
     for entry in std::fs::read_dir(store)? {
         let path = entry?.path();
         if !path.is_file()
@@ -1018,11 +1024,9 @@ fn loose_file_holds_key(store: &Path, public_key_hex: &str) -> Result<bool> {
         {
             continue;
         }
-        if loose_key_hex(std::fs::read(&path)?).as_deref() == Some(public_key_hex) {
-            return Ok(true);
-        }
+        keys.extend(loose_key_hex(std::fs::read(&path)?));
     }
-    Ok(false)
+    Ok(keys)
 }
 
 /// The key a loose file holds, in hex, if its content is one.

@@ -16,7 +16,8 @@ Replace every `<...>` placeholder before using an example.
 The complete-evidence contract and separate `attest timestamp` phase exist
 since 0.3.1, but versions before 1.0.1 are affected by
 [GHSA-qmfj-h6r6-9vqg](https://github.com/Alien6-Studio/continuum-attest/security/advisories/GHSA-qmfj-h6r6-9vqg).
-Recipients need 1.0.1 or newer too.
+Recipients need 1.0.1 or newer too. Requirements files, reuse and receipt-only
+publication need Attest 1.1.
 
 Identity signing publishes the receipt digest and signing metadata to the
 configured Sigstore transparency log. It does not upload the source tree or
@@ -168,7 +169,8 @@ The job also exports scalar outcomes through `status.env` as a GitLab dotenv
 report (`ATTEST_BUILD_EXIT_CODE`, `ATTEST_EVIDENCE_STATUS`,
 `ATTEST_VERIFICATION_STATUS`, `ATTEST_PUBLICATION_STATUS`,
 `ATTEST_EVIDENCE_POLICY`, `ATTEST_ERROR_CODE`, `ATTEST_PUBLICATION_URL`,
-`ATTEST_EXIT_CODE`). Downstream jobs can use these variables without parsing
+`ATTEST_EXIT_CODE`, `ATTEST_DELIVERED_RECEIPT`, and the `ATTEST_REUSE_*`
+variables when [reuse](#reuse-a-step-that-is-already-proven) is on). Downstream jobs can use these variables without parsing
 console output. The runner's later job-artifact upload retains diagnostics;
 it is separate from the confirmed package publication.
 
@@ -430,16 +432,20 @@ to the archive whose upload was confirmed by the package API.
 |---|---|
 | `build_status`, `build_exit_code` | `not_started`, `succeeded` or `failed`, plus the original exit code |
 | `evidence_policy` | `required` (default) or `optional` |
-| `evidence_status` | `produced` means the archive exists; `failed` means production failed |
+| `evidence_mode` | `package` (default) or `receipt-only` |
+| `evidence_status` | `produced` means the archive, or the receipt in `receipt-only` mode, exists; `failed` means production failed; `skipped` means earlier evidence was reused |
 | `verification_status` | `passed`, `failed` or `skipped`; produced evidence can fail verification |
 | `publication_status` | `published`, `failed` or `skipped`; `pending` exists only before transfer completion |
 | `error_code`, `failure_stage`, `errors` | Stable phase code and all failures, separate from the build result |
+| `delivered_receipt` | Receipt copy published for a later check, or null |
+| `reuse` | The decision made before the step and what followed; null when reuse is off |
 | `receipt`, `evidence`, `publication_url` | Exact paths/URL from this invocation, never an older receipt |
 | `exit_code` | Integration outcome after applying the policy below |
 
-The phases are `receipt`, `signing`, `timestamping`, `identity`, `packaging`,
+The phases are `reuse`, `receipt`, `signing`, `timestamping`, `identity`, `packaging`,
 `verification`, `publication` and `reporting`. Failure codes use the suffix
-`_failed`, for example `signing_failed` or `publication_failed`.
+`_failed`, for example `signing_failed` or `publication_failed`. The one
+exception is `reuse_check_failed`, for the phase `reuse`.
 `verification.json` retains the verifier's detailed machine-readable checks.
 A missing receipt has `evidence_status: failed` and verification `skipped`;
 a produced archive refused by the verifier has evidence `produced` and
@@ -451,7 +457,9 @@ verification `failed`.
 | Build succeeds; required evidence fails in any phase | 2 |
 | Build succeeds; optional evidence fails | 0, with failed status and explicit error code |
 | Build and all requested evidence operations succeed | 0 |
-| Build never starts, or machine reporting cannot be written | Nonzero operational code |
+| `reuse: enforce` and the step is proven; the build is not run | 0 |
+| `reuse: enforce` and the check cannot answer; the build is not run | 2, whatever the evidence policy |
+| Build never starts for another reason, or machine reporting cannot be written | Nonzero operational code |
 
 Signing, identity, timestamps and archive verification are required when
 requested under `evidence-policy: required`; disabling an operation differs
@@ -466,6 +474,270 @@ its final JSON/dotenv report is written. Neither provider claims successful
 publication before an upload acknowledgement. Cancellation or an unavailable
 reporting channel can prevent delivery of a report; the CI job's failure must
 then remain visible.
+
+## Reuse a step that is already proven
+
+A developer's machine, or an earlier job, may have run a step with the same
+command, the same inputs and a key you trust. The integrations can check that
+before they run it. `reuse` is set per wrapped step:
+
+| `reuse` | Before the step | The step |
+|---|---|---|
+| `off` (default) | Nothing is checked | Runs |
+| `observe` | The decision is made and reported | Always runs |
+| `enforce` | The decision is made and applied | Skipped when proven, otherwise runs once |
+
+The decision is the one of [`attest check`](specifications/attest-check-v1.md):
+offline, and never a guess. When the check itself cannot answer, for example
+because the trust store is unreadable, `enforce` fails with exit code 2 before
+anything runs, and `observe` reports it and runs the step.
+
+It covers one step. It does not search for receipts, download or restore an
+artifact, or skip a job, a pipeline or a deployment. If the step declares
+outputs, they must already be in the workspace: see
+[restoring the outputs](evidence-format.md#restoring-the-outputs). To try every
+case on your machine, run the [evidence reuse example](../examples/evidence-reuse/).
+
+### Who supplies what
+
+| Input | Content | Where it comes from |
+|---|---|---|
+| `requirements` | The command, inputs, outputs and allowed keys of each step | A protected source, outside the checkout |
+| `trust-store` | The public keys you trust | A protected source, outside the checkout |
+| `reuse-receipts` | Receipts of earlier runs | Any storage: a cache or a job artifact will do |
+
+A change under review must not choose the rules it is judged by. The
+integrations refuse requirements or a trust store located inside the checkout,
+even through a symbolic link. They cannot know who wrote the files you place
+elsewhere, and two things remain yours to protect:
+
+- **The CI file.** It selects the integration, the policy source and the mode. A
+  change that can edit it can also remove the check. Enforce it from a place
+  the change does not control: a required workflow on GitHub, a pipeline
+  execution policy on GitLab, or mandatory review of that file.
+- **The signing key.** A step can read the keys of its own job, so a hostile
+  change could sign false receipts. Give CI its own key, list only that key and
+  those of people you trust in `allowed_keys`, and sign only in jobs whose code
+  you trust. A job without a key can still reuse: set `evidence-policy:
+  optional`, since a step that has to run then cannot be signed.
+
+Receipts need no protection. They are signed, and an altered or foreign one is
+not accepted.
+
+The requirements of the examples below:
+
+```yaml
+schema_version: 1
+steps:
+  - name: test
+    command: [cargo, test, --locked]
+    inputs: [src, Cargo.toml, Cargo.lock, rust-toolchain.toml]
+    outputs: []
+    allowed_keys: ['<CI_KEY_ID>']
+```
+
+Leave `command` empty, and the integration runs the step exactly as this file
+defines it. If you give a `command`, it runs as `sh -c "<command>"`, and the
+file must say so, `[sh, -c, "<command>"]`; otherwise the decision is
+`invocation_mismatch` and the step runs.
+
+Declare everything the result depends on. Here `rust-toolchain.toml` stands for
+the compiler: a tool, variable or service that no input describes can change
+without the check noticing.
+
+### GitHub Actions
+
+The policy is in another repository, `<OWNER>/<POLICY_REPOSITORY>`, which the
+authors of the change cannot edit. It is checked out at a fixed commit, then
+moved out of the workspace:
+
+```yaml
+name: test
+on: [push]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: [self-hosted, Linux, X64, attest-ci]
+    env:
+      ATTEST_KEYS_DIR: /run/attest-ci-keys
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: '<OWNER>/<POLICY_REPOSITORY>'
+          ref: '<AUDITED_POLICY_COMMIT_SHA>'
+          token: ${{ secrets.POLICY_READ_TOKEN }} # only if it is private
+          persist-credentials: false
+          path: policy
+      - run: |
+          policy="$(mktemp -d "$RUNNER_TEMP/policy.XXXXXX")"
+          mv policy "$policy/files"
+          echo "POLICY=$policy/files" >> "$GITHUB_ENV"
+          mkdir -p attest-receipts
+      - uses: actions/cache@<AUDITED_COMMIT_SHA>
+        with:
+          path: attest-receipts
+          key: attest-receipts-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: attest-receipts-
+      - id: attest
+        uses: Alien6-Studio/continuum-attest/ci-templates/github/attest-action@<AUDITED_COMMIT_SHA>
+        with:
+          version: '1.1.0'
+          sha256: '<PINNED_LINUX_X86_64_TARBALL_SHA256>'
+          step-name: test
+          requirements: ${{ env.POLICY }}/requirements.yaml
+          trust-store: ${{ env.POLICY }}/trust
+          reuse: observe
+          reuse-receipts: attest-receipts
+          evidence-mode: receipt-only
+          key: '<CI_KEY_ID>'
+      - if: ${{ steps.attest.outputs.delivered-receipt != '' }}
+        env:
+          RECEIPT: ${{ steps.attest.outputs.delivered-receipt }}
+        run: cp "$RECEIPT" attest-receipts/
+```
+
+The outputs `reuse-decision`, `reuse-reason`, `reuse-receipt` and
+`reuse-comparison` let later steps act on the result.
+
+### GitLab CI
+
+The policy is held in protected CI/CD variables of type File. GitLab gives
+protected variables only to pipelines of protected branches and tags, so
+elsewhere the copy fails and nothing runs:
+
+```yaml
+stages: [test]
+
+variables:
+  ATTEST_KEYS_DIR: /run/attest-ci-keys
+
+include:
+  - component: $CI_SERVER_FQDN/continuum-ms/continuum-attest/attest@<AUDITED_COMMIT_SHA>
+    inputs:
+      job-name: attest-test
+      stage: test
+      image: '<YOUR_BUILD_IMAGE>@sha256:<PINNED_IMAGE_DIGEST>'
+      version: '1.1.0'
+      sha256: '<PINNED_LINUX_X86_64_TARBALL_SHA256>'
+      step-name: test
+      requirements: /tmp/attest-policy/requirements.yaml
+      trust-store: /tmp/attest-policy/trust
+      reuse: observe
+      reuse-receipts: attest-receipts
+      evidence-mode: receipt-only
+      key: '<CI_KEY_ID>'
+
+# This local definition merges with the job generated by the component.
+attest-test:
+  before_script:
+    - rm -rf /tmp/attest-policy
+    - mkdir -p /tmp/attest-policy/trust attest-receipts
+    - cp "$ATTEST_POLICY_REQUIREMENTS" /tmp/attest-policy/requirements.yaml
+    - cp "$ATTEST_POLICY_TRUST" /tmp/attest-policy/trust/trust.toml
+    - cp "$ATTEST_POLICY_PUBLIC_KEY" '/tmp/attest-policy/trust/<CI_KEY_ID>.pub'
+  after_script:
+    - receipt="$(sed -n 's/^ATTEST_DELIVERED_RECEIPT=//p' ".attest-ci/$CI_JOB_ID/status.env")"
+    - if [ -n "$receipt" ]; then cp "$receipt" attest-receipts/; fi
+  cache:
+    key: attest-receipts
+    paths: [attest-receipts/]
+```
+
+These lines assume one job at a time in its container. On a shell runner, which
+shares `/tmp` between jobs, use a directory that only this job uses. Cache
+`attest-receipts/` only, never `.attest-ci/`.
+
+### Steps without outputs
+
+A test usually leaves no file to deliver, so there is nothing to package.
+`evidence-mode: receipt-only` publishes its signed receipt alone. The receipt is
+unchanged and is verified before it is published, for its signature and its
+successful execution. Recipients check it with `attest verify`, not
+`attest evidence verify`, which expects a package.
+
+This mode refuses declared outputs, `identity`, `identity-policy` and log
+publication, which need a package.
+
+Running `cargo test --locked` twice without a change, with the requirements
+above:
+
+| | First run | Second run, `observe` | Second run, `enforce` |
+|---|---|---|---|
+| Decision | `not_proven`, `no_evidence` | `proven`, `evidence_matches` | `proven`, `evidence_matches` |
+| `cargo test` | runs | runs | does not run |
+| New receipt | published | published | none: the original one is the proof |
+
+A reused step reports `build_status: not_started`, names the original receipt
+by its digest, and exits 0. Nothing is presented as a new execution.
+
+### Observe before you enforce
+
+Start on a step that is not part of a production release, with `reuse: observe`.
+Nothing is skipped, and each run says what `enforce` would have done. The job log
+shows it, and GitHub also puts it in the job summary:
+
+| Attest | `test` |
+|---|---|
+| Mode | observe |
+| Decision before the step | proven (evidence_matches) |
+| Step | run |
+| Original receipt | `blake3:882c0c9e0c29f16ed3f8bf475574ddc7bbbd664279d4d7fb061720efba108dde` |
+| Check, measured | 0.013 s |
+| Step, measured | 6.439 s |
+| New result compared | agrees |
+| Avoidable, estimated | 6.441 s |
+| Not measured | receipt and artifact staging, ci artifact transfer |
+
+The same facts are in `status.json`, under `reuse`:
+
+```json
+{
+  "schema_version": 1,
+  "mode": "observe",
+  "decision": "proven",
+  "reason": "evidence_matches",
+  "detail": "command, declarations, inputs, outputs, signature and key match",
+  "action": "executed",
+  "receipt": {
+    "file": "receipt_20270102T135607Z_test_89f430fc5ee7.yaml",
+    "digest": "blake3:882c0c9e0c29f16ed3f8bf475574ddc7bbbd664279d4d7fb061720efba108dde",
+    "key_id": "65fde8fc5465a3597191a5a76085f211"
+  },
+  "check_seconds": 0.013,
+  "execution_seconds": 6.439,
+  "evidence_seconds": 0.015,
+  "comparison": {"outcome": "agrees", "differences": [], "detail": null},
+  "estimated_avoidable_seconds": 6.441,
+  "unknown_costs": ["receipt_and_artifact_staging", "ci_artifact_transfer"]
+}
+```
+
+How to read a trial:
+
+| What you see | What it means |
+|---|---|
+| `proven`, then `agrees` | The step gave the same result again. It is a candidate for `enforce`. |
+| `proven`, then `disagrees` | Same command and inputs, another result. Do not enforce: an input is undeclared, or the step is not deterministic. |
+| `not_proven` | The step had to run. `reason` says why, and [`attest diff`](specifications/attest-diff-v1.md) shows what changed. |
+| `unavailable` | The check could not answer. Under `enforce`, this job would have failed. |
+
+`check_seconds`, `execution_seconds` and `evidence_seconds` are measured.
+`estimated_avoidable_seconds` is the execution plus its evidence, minus the
+check. It is given only when the results agree. It is not a saving: starting
+the runner and transferring receipts and artifacts are not measured, and
+`unknown_costs` lists them. A short step can cost more to check than to run.
+
+Switch to `enforce` yourself, step by step; no result does it for you. Each mode
+is one word in the CI file, so going back is as short.
+
+### Production releases
+
+Build production releases again, in an environment you control, with `reuse`
+off. A proven step means that an allowed key signed a successful execution with
+these inputs, this command and these outputs. It does not show that the machine
+that ran it was honest.
 
 ## Troubleshooting Git provenance
 
@@ -493,7 +765,39 @@ runs, not only where the job starts:
 | Custom `--workspace` | Point it to the checkout or a directory inside it. The caller's directory is not used. |
 | Git fails for an undetermined reason | Run `git rev-parse HEAD` in the workspace as the same user. If Git rejects the ownership of the directory, run `attest` as the user who owns the checkout; keep that protection enabled. |
 
-These commands show what Git can read without printing the origin URL, which
+`attest doctor --require-source` answers the same questions before the build,
+each with a next step, and exits 1 if the receipt would lack its commit or its
+repository. It is read-only and uses no network; see
+[what it checks](specifications/attest-doctor-v1.md).
+
+On GitHub, the action leaves `attest` on the `PATH`, so a later step can explain
+a failed job:
+
+```yaml
+      - if: ${{ failure() }}
+        run: attest doctor --require-source
+```
+
+On GitLab, the component keeps its executable in a temporary directory of its
+own job. Use a build image that also contains `attest`, and run the diagnosis in
+that same image, since it is the one that may lack Git:
+
+```yaml
+attest-doctor:
+  stage: .pre
+  image: '<YOUR_BUILD_IMAGE>@sha256:<PINNED_IMAGE_DIGEST>'
+  script:
+    - attest doctor --require-source
+```
+
+Without Git in the image, the job stops there and says:
+
+```text
+BLOCKING     git.available: git is not installed or is not available on PATH
+             -> Install Git in the CI runner or build image before running attest.
+```
+
+Without `attest`, these commands show what Git can read without printing the origin URL, which
 can contain a job token:
 
 ```sh
@@ -557,9 +861,8 @@ To recompute a wrapped receipt's command identity and declared input/output
 hashes without `attest.yaml`, see [Wrapped recomputation](wrapped-recomputation.md).
 Deliver the input source files as well as the archive's output artifacts.
 
-To find out which steps earlier receipts already cover, see
-[`attest check`](specifications/attest-check-v1.md). The GitHub action and the
-GitLab component do not call it: they still run every command.
+To find out which steps earlier receipts already cover without a template, call
+[`attest check`](specifications/attest-check-v1.md) yourself.
 
 ## Equivalent commands without a CI template
 
