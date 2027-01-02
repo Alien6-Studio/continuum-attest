@@ -16,7 +16,7 @@
 //! silent skip. Directories contribute no line themselves (empty directories
 //! are invisible to the manifest).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
@@ -95,6 +95,34 @@ pub fn hash_field(hasher: &mut blake3::Hasher, label: &str, value: &[u8]) {
     hasher.update(b"\n");
 }
 
+/// Content digests of the regular files one evaluation has already read.
+///
+/// Steps often declare the same inputs; within one evaluation each file is
+/// read once and every step sees the same bytes. Only content digests are
+/// shared: which entries a step covers, and whether a link is allowed, depend
+/// on that step's own declarations and are decided again each time. Never
+/// persisted, so a later run reads the workspace again.
+#[derive(Debug, Default)]
+pub struct FileDigests {
+    known: HashMap<PathBuf, String>,
+}
+
+impl FileDigests {
+    /// How many distinct files were read.
+    pub fn files_read(&self) -> usize {
+        self.known.len()
+    }
+
+    fn digest(&mut self, path: &Path) -> Result<String, HashingError> {
+        if let Some(digest) = self.known.get(path) {
+            return Ok(digest.clone());
+        }
+        let digest = hash_file_streaming(path)?;
+        self.known.insert(path.to_path_buf(), digest.clone());
+        Ok(digest)
+    }
+}
+
 /// Hash the declared inputs of a step. The `run` command participates in the
 /// hash via a dedicated `run:` line (domain-separated from file contents).
 pub fn hash_inputs(
@@ -103,7 +131,19 @@ pub fn hash_inputs(
     run: &str,
     inputs: &[PathBuf],
 ) -> Result<String, HashingError> {
-    let manifest = input_manifest(workspace, step, run, inputs)?;
+    hash_inputs_sharing(workspace, step, run, inputs, &mut FileDigests::default())
+}
+
+/// [`hash_inputs`], reading no file that `digests` already knows.
+pub fn hash_inputs_sharing(
+    workspace: &Path,
+    step: &str,
+    run: &str,
+    inputs: &[PathBuf],
+    digests: &mut FileDigests,
+) -> Result<String, HashingError> {
+    let entries = collect_entries(workspace, step, inputs, ManifestKind::Input, digests)?;
+    let manifest = render_manifest(Some(run), &entries);
     Ok(blake3::hash(manifest.as_bytes()).to_hex().to_string())
 }
 
@@ -113,7 +153,18 @@ pub fn hash_outputs(
     step: &str,
     outputs: &[PathBuf],
 ) -> Result<String, HashingError> {
-    let manifest = output_manifest(workspace, step, outputs)?;
+    hash_outputs_sharing(workspace, step, outputs, &mut FileDigests::default())
+}
+
+/// [`hash_outputs`], reading no file that `digests` already knows.
+pub fn hash_outputs_sharing(
+    workspace: &Path,
+    step: &str,
+    outputs: &[PathBuf],
+    digests: &mut FileDigests,
+) -> Result<String, HashingError> {
+    let entries = collect_entries(workspace, step, outputs, ManifestKind::Output, digests)?;
+    let manifest = render_manifest(None, &entries);
     Ok(blake3::hash(manifest.as_bytes()).to_hex().to_string())
 }
 
@@ -125,13 +176,9 @@ pub fn input_manifest(
     run: &str,
     inputs: &[PathBuf],
 ) -> Result<String, HashingError> {
-    let entries = collect_entries(workspace, step, inputs, ManifestKind::Input)?;
-    let run_hash = blake3::hash(run.as_bytes()).to_hex().to_string();
-    let mut manifest = format!("{MANIFEST_HEADER}\nrun:{run_hash}\n");
-    for (path, line) in &entries {
-        push_entry(&mut manifest, line, path);
-    }
-    Ok(manifest)
+    let digests = &mut FileDigests::default();
+    let entries = collect_entries(workspace, step, inputs, ManifestKind::Input, digests)?;
+    Ok(render_manifest(Some(run), &entries))
 }
 
 /// Build the output manifest text.
@@ -140,12 +187,23 @@ pub fn output_manifest(
     step: &str,
     outputs: &[PathBuf],
 ) -> Result<String, HashingError> {
-    let entries = collect_entries(workspace, step, outputs, ManifestKind::Output)?;
+    let digests = &mut FileDigests::default();
+    let entries = collect_entries(workspace, step, outputs, ManifestKind::Output, digests)?;
+    Ok(render_manifest(None, &entries))
+}
+
+/// The manifest text of collected entries. Only an input manifest carries the
+/// `run:` line.
+fn render_manifest(run: Option<&str>, entries: &BTreeMap<String, String>) -> String {
     let mut manifest = format!("{MANIFEST_HEADER}\n");
-    for (path, line) in &entries {
+    if let Some(run) = run {
+        let run_hash = blake3::hash(run.as_bytes()).to_hex();
+        manifest.push_str(&format!("run:{run_hash}\n"));
+    }
+    for (path, line) in entries {
         push_entry(&mut manifest, line, path);
     }
-    Ok(manifest)
+    manifest
 }
 
 fn push_entry(manifest: &mut String, line: &str, path: &str) {
@@ -163,6 +221,7 @@ fn collect_entries(
     step: &str,
     declared: &[PathBuf],
     kind: ManifestKind,
+    digests: &mut FileDigests,
 ) -> Result<BTreeMap<String, String>, HashingError> {
     let workspace = lexical_normalize(workspace);
     let mut entries = BTreeMap::new();
@@ -173,9 +232,9 @@ fn collect_entries(
         let meta = std::fs::symlink_metadata(&abs).map_err(|_| missing_path(step, path, kind))?;
 
         if meta.is_dir() {
-            add_directory(&workspace, &abs, declared, &mut entries)?;
+            add_directory(&workspace, &abs, declared, &mut entries, digests)?;
         } else {
-            add_entry(&workspace, &abs, declared, &mut entries)?;
+            add_entry(&workspace, &abs, declared, &mut entries, digests)?;
         }
     }
 
@@ -210,6 +269,7 @@ fn add_directory(
     directory: &Path,
     declared: &[PathBuf],
     entries: &mut BTreeMap<String, String>,
+    digests: &mut FileDigests,
 ) -> Result<(), HashingError> {
     for entry in walk(directory).sort_by_file_name() {
         let entry = entry.map_err(|e| HashingError::Io {
@@ -217,7 +277,7 @@ fn add_directory(
             source: e.into(),
         })?;
         if !entry.file_type().is_dir() {
-            add_entry(workspace, entry.path(), declared, entries)?;
+            add_entry(workspace, entry.path(), declared, entries, digests)?;
         }
     }
     Ok(())
@@ -252,6 +312,7 @@ fn add_entry(
     abs: &Path,
     declared: &[PathBuf],
     entries: &mut BTreeMap<String, String>,
+    digests: &mut FileDigests,
 ) -> Result<(), HashingError> {
     let normalized = normalize_relative(workspace, abs)?;
     let meta = std::fs::symlink_metadata(abs).map_err(|source| HashingError::Io {
@@ -298,7 +359,7 @@ fn add_entry(
         }
         format!("l:{}", blake3::hash(target_str.as_bytes()).to_hex())
     } else {
-        format!("f:{}", hash_file_streaming(abs)?)
+        format!("f:{}", digests.digest(abs)?)
     };
 
     entries.insert(normalized, line);
@@ -665,7 +726,8 @@ pub fn outputs_with_artifacts(
     step: &str,
     outputs: &[PathBuf],
 ) -> Result<(String, Vec<crate::storage::ArtifactInfo>), HashingError> {
-    let entries = collect_entries(workspace, step, outputs, ManifestKind::Output)?;
+    let digests = &mut FileDigests::default();
+    let entries = collect_entries(workspace, step, outputs, ManifestKind::Output, digests)?;
     let mut manifest = format!("{MANIFEST_HEADER}\n");
     let mut artifacts = Vec::new();
     for (path, line) in entries {

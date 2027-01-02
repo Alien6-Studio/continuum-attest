@@ -54,6 +54,42 @@ archives use v2 so a verifier from 0.3.0, which does not assess capsule/causal
 completeness, refuses the new format instead of silently accepting less
 evidence than the recipient intended. The receipt wire schema is unchanged.
 
+## Restoring the outputs
+
+`attest evidence verify` never extracts anything. Since 1.1.0 a separate
+command writes the packaged outputs to disk, after the same verification:
+
+```sh
+attest evidence restore release.attest.tar.zst \
+  --destination restored --trust-store trusted/
+```
+
+It takes the options of `evidence verify` that state a policy:
+`--identity-policy`, `--require` and the `--log-*` ones. If the package is not
+accepted, nothing is written and the exit code is `1`. Operational errors exit
+with `2`. `--format json` prints the verdict of `evidence verify` with one more
+field, `restored`: the destination and the `path`, `digest` and `size` of each
+file, or null.
+
+- `--destination` must not exist, and its parent must. Nothing is merged into
+  an existing directory or overwritten.
+- Only the declared outputs are written, at their recorded relative paths: not
+  the receipt, the manifests or the identity bundle.
+- Only regular files are supported. A package with a symbolic link is refused
+  with exit code `2`; so are two paths that are one file on this file system,
+  and any path through `.attest` or `.git`.
+- Permissions are not part of the package. Run `chmod +x` on a restored
+  program.
+
+Files are first written under `.attest-restore-*`, beside the destination,
+then renamed in one step: the destination is complete or absent. A process
+that is killed can leave that temporary directory. Delete it and run the
+command again; it does not block a retry.
+
+Restored files are the outputs of the recorded execution. They prove nothing
+about the current sources: place them in the workspace, then run
+[`attest check`](specifications/attest-check-v1.md).
+
 ## Publication extension in 0.4
 
 An explicit `--publication <record.json>` selects `attest-evidence/v3`.

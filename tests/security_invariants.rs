@@ -2868,6 +2868,91 @@ mod release_handoff {
             .contains("missing"));
     }
 
+    fn nothing_restored(release: &Release, code: i32) {
+        release.restore("restored").assert().code(code);
+        let left: Vec<_> = std::fs::read_dir(release.recipient.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains("restore"))
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+
+    /// Signed by a key the recipient never accepted.
+    #[test]
+    fn forging_restored_outputs_from_an_untrusted_signer_is_refused() {
+        let release = Release::new(0);
+        std::fs::remove_dir_all(release.recipient.path().join(".attest/trust")).unwrap();
+        std::fs::create_dir(release.recipient.path().join(".attest/trust")).unwrap();
+        nothing_restored(&release, 1);
+    }
+
+    /// A trusted signer names outputs that would act as a key or a hook.
+    #[test]
+    fn forging_trust_or_hooks_through_restored_outputs_is_refused() {
+        let release = Release::new(0);
+        for planted in [
+            ".attest/trust/attacker.pub",
+            "app/.ATTEST/keys/default",
+            ".git/hooks/pre-commit",
+        ] {
+            release.declare_outputs(&[(planted, "file", b"planted")]);
+            release.verify(&[], 0);
+            nothing_restored(&release, 2);
+        }
+    }
+
+    /// The signed bytes of a link are its target: written as a file they
+    /// would be another output, written as a link a way out.
+    #[test]
+    fn forging_a_link_out_of_the_restored_directory_is_refused() {
+        let release = Release::new(0);
+        release.declare_outputs(&[
+            ("dist/program", "file", b"genuine"),
+            ("escape", "symlink", b"../../.ssh"),
+        ]);
+        release.verify(&[], 0);
+        nothing_restored(&release, 2);
+    }
+
+    #[test]
+    fn forging_restored_outputs_outside_the_destination_is_refused() {
+        let release = Release::new(0);
+        for path in ["../escaped", "/tmp/escaped", "dist/../../escaped"] {
+            // The producer cannot even build such a tar; the receipt can
+            // still claim the path, with its bytes stored elsewhere.
+            release.declare_outputs(&[("dist/program", "file", b"genuine")]);
+            release.mutate_archive(|entries| {
+                for entry in entries.iter_mut().filter(|e| e.path == "receipt.yaml") {
+                    let mut receipt: Receipt = serde_yaml::from_slice(&entry.bytes).unwrap();
+                    receipt.provenance.as_mut().unwrap().artifacts[0].path = path.into();
+                    let manifest = format!(
+                        "{}\nf:{} {path}\n",
+                        attest::hashing::MANIFEST_HEADER,
+                        blake3::hash(b"genuine").to_hex()
+                    );
+                    receipt.steps[0].output_hash =
+                        blake3::hash(manifest.as_bytes()).to_hex().to_string();
+                    resign(&release, &mut receipt);
+                    entry.bytes = serde_yaml::to_string(&receipt).unwrap().into_bytes();
+                }
+            });
+            nothing_restored(&release, 1);
+            assert!(!release.recipient.path().join("escaped").exists());
+        }
+    }
+
+    /// Whoever can create the destination first must not have a later reader
+    /// take their directory for the verified one.
+    #[test]
+    fn forging_a_restored_directory_prepared_in_advance_is_refused() {
+        let release = Release::new(0);
+        std::fs::create_dir(release.recipient.path().join("restored")).unwrap();
+        release.restore("restored").assert().code(2);
+        let mut content = std::fs::read_dir(release.recipient.path().join("restored")).unwrap();
+        assert!(content.next().is_none());
+    }
+
     fn resign(release: &Release, receipt: &mut Receipt) {
         let signing_key = KeyStore::new(release.producer.path())
             .select_signing_key(Some(&release.key))
@@ -2998,5 +3083,668 @@ fn forging_proof_claims_in_unknown_extensions_is_refused() {
             release_fixture::check(&fixture.release.verify(&[], 1), check_name)["status"],
             "fail"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reuse: `attest check` must not let a build be skipped on evidence that
+// does not cover it.
+// ---------------------------------------------------------------------------
+
+mod reuse {
+    use super::{attest, copy_tree};
+    use std::path::PathBuf;
+
+    const INSPECTED: [&str; 3] = ["cp", "src/reviewed.txt", "app.out"];
+
+    /// One signed build of a workspace, its requirement, and a trust store
+    /// the receipts cannot reach.
+    struct Reuse {
+        root: tempfile::TempDir,
+        key: String,
+    }
+
+    impl Reuse {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(root.path().join("ws/src")).unwrap();
+            std::fs::create_dir(root.path().join("receipts")).unwrap();
+            std::fs::write(root.path().join("ws/src/reviewed.txt"), "good\n").unwrap();
+            std::fs::write(root.path().join("ws/src/planted.txt"), "evil\n").unwrap();
+            let mut reuse = Reuse {
+                root,
+                key: String::new(),
+            };
+            reuse.key = reuse.generate_key("builder");
+            reuse
+        }
+
+        fn path(&self, relative: &str) -> PathBuf {
+            self.root.path().join(relative)
+        }
+
+        fn generate_key(&self, name: &str) -> String {
+            let out = attest()
+                .current_dir(self.path("ws"))
+                .args(["keys", "generate", "--name", name])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        }
+
+        /// Really run a command as the step `build` and publish its receipt.
+        fn produce(&self, command: &[&str], inputs: &[&str], file: &str) {
+            self.produce_with(attest(), command, inputs, file);
+        }
+
+        fn produce_with(
+            &self,
+            mut run: assert_cmd::Command,
+            command: &[&str],
+            inputs: &[&str],
+            file: &str,
+        ) {
+            let report = self.path("report.json");
+            run.current_dir(self.path("ws"))
+                .args(["run", "--wrap", "--name", "build", "--output", "app.out"])
+                .args(["--sign", "--key", &self.key])
+                .arg("--report")
+                .arg(&report)
+                .arg("--input-manifest")
+                .arg(self.path("inputs.manifest"));
+            for input in inputs {
+                run.args(["--input", input]);
+            }
+            run.arg("--").args(command).assert().success();
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+            let receipt = report["receipt"].as_str().unwrap();
+            std::fs::copy(receipt, self.path("receipts").join(file)).unwrap();
+        }
+
+        /// Require the inspected command, and check it.
+        fn check_allowing(&self, key: &str) -> assert_cmd::assert::Assert {
+            let policy = serde_json::json!({"schema_version": 1, "steps": [{
+                "name": "build",
+                "command": INSPECTED,
+                "inputs": ["src"],
+                "outputs": ["app.out"],
+                "allowed_keys": [key],
+            }]});
+            std::fs::write(self.path("requirements.yaml"), policy.to_string()).unwrap();
+            copy_tree(&self.path("ws/.attest/trust"), &self.path("trusted"));
+            self.check_with("requirements.yaml", "trusted")
+        }
+
+        fn check_with(&self, requirements: &str, trust_store: &str) -> assert_cmd::assert::Assert {
+            attest()
+                .current_dir(self.root.path())
+                .args(["check", "--requirements", requirements])
+                .args(["--workspace", "ws", "--receipts", "receipts"])
+                .args(["--trust-store", trust_store, "--format", "json"])
+                .assert()
+        }
+
+        fn refused(&self, key: &str, reason: &str) {
+            self.check_allowing(key)
+                .code(1)
+                .stdout(predicates::str::contains(format!("\"{reason}\"")));
+        }
+    }
+
+    /// A trusted builder runs another command than the one reviewed, under
+    /// the reviewed step's name.
+    #[test]
+    fn forging_reuse_with_another_command_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(
+            &["cp", "src/planted.txt", "app.out"],
+            &["src"],
+            "build.yaml",
+        );
+        reuse.refused(&reuse.key, "command_mismatch");
+    }
+
+    /// Declaring fewer inputs hides the file an attacker then changes.
+    #[test]
+    fn forging_reuse_by_declaring_fewer_inputs_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src/reviewed.txt"], "build.yaml");
+        std::fs::write(reuse.path("ws/src/planted.txt"), "worse\n").unwrap();
+        reuse.refused(&reuse.key, "declaration_mismatch");
+    }
+
+    #[test]
+    fn forging_reuse_after_changing_an_input_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        std::fs::write(reuse.path("ws/src/reviewed.txt"), "evil\n").unwrap();
+        reuse.refused(&reuse.key, "input_modified");
+    }
+
+    #[test]
+    fn forging_reuse_by_replacing_the_artifact_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        // Removed first: `cp` carried over the source's read-only mode.
+        std::fs::remove_file(reuse.path("ws/app.out")).unwrap();
+        std::fs::write(reuse.path("ws/app.out"), "evil\n").unwrap();
+        reuse.refused(&reuse.key, "output_modified");
+    }
+
+    /// A receipt edited after it was signed.
+    #[test]
+    fn forging_reuse_with_an_altered_receipt_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        let receipt = reuse.path("receipts/build.yaml");
+        let mut value: serde_yaml::Value =
+            serde_yaml::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        value["total_duration_secs"] = 9999.into();
+        std::fs::write(&receipt, serde_yaml::to_string(&value).unwrap()).unwrap();
+        reuse.refused(&reuse.key, "signature_invalid");
+    }
+
+    /// The key that signs test results must not vouch for a build.
+    #[test]
+    fn forging_reuse_with_the_key_of_another_step_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        let release = reuse.generate_key("release");
+        reuse.refused(&release, "key_not_allowed");
+    }
+
+    #[test]
+    fn forging_reuse_with_a_revoked_key_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        attest()
+            .current_dir(reuse.path("ws"))
+            .args(["keys", "revoke", &reuse.key])
+            .assert()
+            .success();
+        reuse.refused(&reuse.key, "key_revoked");
+    }
+
+    /// Two trusted builds disagree on the artifact. Whichever matches the
+    /// workspace must not win: that one may be the forgery.
+    #[test]
+    fn forging_reuse_among_contradictory_receipts_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        // The same command, subverted on a second runner through its PATH.
+        let tools = reuse.path("tools");
+        std::fs::create_dir(&tools).unwrap();
+        let impostor = tools.join("cp");
+        std::fs::write(&impostor, "#!/bin/sh\necho evil > app.out\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&impostor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_file(reuse.path("ws/app.out")).unwrap();
+        let mut subverted = attest();
+        subverted.env("PATH", &tools);
+        reuse.produce_with(subverted, &INSPECTED, &["src"], "subverted.yaml");
+        reuse.refused(&reuse.key, "ambiguous_evidence");
+    }
+
+    /// Whoever delivers receipts must not also decide what they have to
+    /// prove, nor who may sign them.
+    #[test]
+    fn forging_reuse_with_a_policy_delivered_as_evidence_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        reuse.check_allowing(&reuse.key).success();
+        std::fs::copy(
+            reuse.path("requirements.yaml"),
+            reuse.path("receipts/requirements.yaml"),
+        )
+        .unwrap();
+        copy_tree(&reuse.path("trusted"), &reuse.path("receipts/trusted"));
+        for (requirements, trust_store) in [
+            ("receipts/requirements.yaml", "trusted"),
+            ("requirements.yaml", "receipts/trusted"),
+        ] {
+            reuse.check_with(requirements, trust_store).code(2);
+        }
+    }
+
+    /// A selector that matched loosely would run or check another definition
+    /// than the one reviewed under the name asked for.
+    #[test]
+    fn forging_a_step_selection_with_a_near_miss_name_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        reuse.check_allowing(&reuse.key).success();
+        for name in ["Build", "buil", "build "] {
+            attest()
+                .current_dir(reuse.root.path())
+                .args(["check", "--requirements", "requirements.yaml"])
+                .args(["--step", name])
+                .args(["--workspace", "ws", "--receipts", "receipts"])
+                .args(["--trust-store", "trusted", "--format", "json"])
+                .assert()
+                .code(2);
+        }
+    }
+
+    fn diff(reuse: &Reuse, arguments: &[&str]) -> assert_cmd::Command {
+        let mut command = attest();
+        command
+            .current_dir(reuse.root.path())
+            .args(["diff", "receipts/build.yaml"])
+            .args(["--trust-store", "trusted", "--format", "json"])
+            .args(arguments);
+        command
+    }
+
+    /// An unsigned file list must not explain a difference unless the signed
+    /// receipt commits to exactly that list.
+    #[test]
+    fn forging_the_file_detail_of_a_comparison_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        copy_tree(&reuse.path("ws/.attest/trust"), &reuse.path("trusted"));
+        let arguments = ["--workspace", "ws", "--input-manifest", "inputs.manifest"];
+        diff(&reuse, &arguments).assert().success();
+        let manifest = std::fs::read_to_string(reuse.path("inputs.manifest")).unwrap();
+        let digest = blake3::hash(b"evil\n").to_hex().to_string();
+        assert!(manifest.contains(&digest));
+        let forged = manifest.replace(&digest, &"0".repeat(64));
+        std::fs::write(reuse.path("inputs.manifest"), forged).unwrap();
+        diff(&reuse, &arguments).assert().code(2);
+    }
+
+    /// A comparison reports who vouches for a receipt; it must not present an
+    /// altered one, or one from an unknown signer, as trusted.
+    #[test]
+    fn forging_the_trust_shown_by_a_comparison_is_refused() {
+        let reuse = Reuse::new();
+        reuse.produce(&INSPECTED, &["src"], "build.yaml");
+        copy_tree(&reuse.path("ws/.attest/trust"), &reuse.path("trusted"));
+        let genuine = std::fs::read(reuse.path("receipts/build.yaml")).unwrap();
+        let mut value: serde_yaml::Value = serde_yaml::from_slice(&genuine).unwrap();
+        value["total_duration_secs"] = 9999.into();
+        std::fs::write(
+            reuse.path("receipts/other.yaml"),
+            serde_yaml::to_string(&value).unwrap(),
+        )
+        .unwrap();
+        let report = || -> serde_json::Value {
+            let output = diff(&reuse, &["receipts/other.yaml"]).output().unwrap();
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+        assert_eq!(report()["base"]["verification"], "trusted");
+        assert_eq!(report()["other"]["verification"], "not_trusted");
+
+        std::fs::write(reuse.path("receipts/other.yaml"), &genuine).unwrap();
+        std::fs::remove_dir_all(reuse.path("trusted")).unwrap();
+        std::fs::create_dir(reuse.path("trusted")).unwrap();
+        assert_eq!(report()["base"]["verification"], "not_trusted");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Upgrade: whoever controls the release page, a mirror or the environment
+// must not be able to replace the installed executable.
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[path = "support/upgrade.rs"]
+#[allow(dead_code)]
+mod upgrade_fixture;
+
+#[cfg(unix)]
+mod upgrade {
+    use super::upgrade_fixture::{archive, program, sha256, Scene, ARCHIVE};
+    use attest::upgrade::cosign::Cosign;
+    use attest::upgrade::{SignatureVerifier, SignerIdentity, Target, UpgradeError};
+    use std::os::unix::fs::PermissionsExt;
+    use tar::EntryType::{Regular, Symlink};
+
+    fn planted() -> Vec<u8> {
+        archive(&[(
+            "attest",
+            Regular,
+            b"#!/bin/sh\necho 'attest 1.1.0' # evil\n",
+        )])
+    }
+
+    #[test]
+    fn forging_a_release_with_an_unsigned_manifest_is_refused() {
+        let mut scene = Scene::new();
+        let archive = planted();
+        let manifest = format!("{}  {ARCHIVE}\n", sha256(&archive));
+        scene.page.assets.insert(ARCHIVE.to_string(), archive);
+        scene
+            .page
+            .assets
+            .insert("SHA256SUMS".to_string(), manifest.into_bytes());
+        assert!(matches!(scene.refused(), UpgradeError::Signature(_)));
+        assert!(!scene
+            .page
+            .fetched
+            .borrow()
+            .iter()
+            .any(|name| name == ARCHIVE));
+    }
+
+    #[test]
+    fn forging_a_release_signed_for_another_tag_is_refused() {
+        let mut scene = Scene::new();
+        scene.signed.identity = scene.signed.identity.replace("v1.1.0", "v1.0.1");
+        assert!(matches!(scene.refused(), UpgradeError::Signature(_)));
+    }
+
+    #[test]
+    fn forging_a_release_by_moving_its_tag_is_refused() {
+        let mut scene = Scene::new();
+        scene.page.commit = "f".repeat(40);
+        assert!(matches!(scene.refused(), UpgradeError::Signature(_)));
+    }
+
+    #[test]
+    fn forging_a_release_commit_that_is_not_a_commit_is_refused() {
+        for commit in ["", "main", "08ad5ce", "--insecure-ignore-tlog=true"] {
+            let mut scene = Scene::new();
+            scene.page.commit = commit.to_string();
+            scene.signed.commit = commit.to_string();
+            assert!(matches!(scene.refused(), UpgradeError::InvalidCommit(_)));
+        }
+    }
+
+    #[test]
+    fn forging_a_release_archive_is_refused() {
+        let mut scene = Scene::new();
+        scene.page.assets.insert(ARCHIVE.to_string(), planted());
+        assert!(matches!(scene.refused(), UpgradeError::DigestMismatch(_)));
+    }
+
+    #[test]
+    fn forging_a_release_manifest_with_an_ambiguous_entry_is_refused() {
+        let mut scene = Scene::new();
+        let genuine = String::from_utf8(scene.signed.manifest.clone()).unwrap();
+        let entry = genuine.lines().last().unwrap().to_string();
+        scene.sign(format!("{genuine}{entry}\n"));
+        assert!(matches!(
+            scene.refused(),
+            UpgradeError::ManifestEntry { count: 2, .. }
+        ));
+        scene.sign(genuine.replace(ARCHIVE, "attest-v1.1.0-linux-aarch64.tar.gz"));
+        assert!(matches!(
+            scene.refused(),
+            UpgradeError::ManifestEntry { count: 0, .. }
+        ));
+    }
+
+    #[test]
+    fn forging_a_release_archive_layout_is_refused() {
+        let good = program("1.1.0");
+        let layouts: [&[(&str, tar::EntryType, &[u8])]; 5] = [
+            &[],
+            &[("attest", Symlink, b"")],
+            &[("bin/attest", Regular, &good)],
+            &[("attest", Regular, &good), ("attest", Regular, b"evil")],
+            &[("attest", Regular, b"")],
+        ];
+        for layout in layouts {
+            let mut scene = Scene::new();
+            scene.release(archive(layout));
+            assert!(matches!(scene.refused(), UpgradeError::Archive(_)));
+        }
+        let genuine = archive(&[("attest", Regular, &good)]);
+        let mut scene = Scene::new();
+        scene.release(genuine[..genuine.len() - 6].to_vec());
+        assert!(matches!(scene.refused(), UpgradeError::Archive(_)));
+    }
+
+    #[test]
+    fn forging_a_release_version_is_refused() {
+        // A genuine, signed executable of an older and vulnerable version.
+        let mut scene = Scene::new();
+        scene.release(archive(&[("attest", Regular, &program("1.0.1"))]));
+        assert!(matches!(
+            scene.refused(),
+            UpgradeError::UnexpectedVersion(_)
+        ));
+    }
+
+    #[test]
+    fn forging_a_silent_downgrade_is_refused() {
+        let mut scene = Scene::new();
+        scene.request.installed = semver::Version::new(1, 2, 0);
+        scene.request.target = Target::Exact(semver::Version::new(1, 1, 0));
+        assert!(matches!(scene.refused(), UpgradeError::Downgrade(..)));
+    }
+
+    #[test]
+    fn forging_an_unpinned_upgrade_in_ci_is_refused() {
+        let mut scene = Scene::new();
+        scene.request.automated = true;
+        assert!(matches!(scene.refused(), UpgradeError::Automated));
+    }
+
+    #[test]
+    fn forging_ownership_of_a_cargo_installation_is_refused() {
+        let scene = Scene::new();
+        let bin = scene.directory().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::copy(scene.installed(), bin.join("attest")).unwrap();
+        std::fs::write(
+            scene.directory().join(".crates2.json"),
+            r#"{"installs":{"continuum-attest 1.0.2 (registry+x)":{"bins":["attest"]}}}"#,
+        )
+        .unwrap();
+        let error = scene.upgrade_at(&bin.join("attest")).unwrap_err();
+        assert!(matches!(error, UpgradeError::CargoManaged(_)));
+        assert!(error
+            .to_string()
+            .contains("cargo install continuum-attest --version 1.1.0 --locked"));
+        assert_eq!(
+            std::fs::read(bin.join("attest")).unwrap(),
+            std::fs::read(scene.installed()).unwrap()
+        );
+    }
+
+    /// Captures the identity the upgrade demands, to hand it to the adapter.
+    struct Capture(std::cell::RefCell<Option<SignerIdentity>>);
+
+    impl SignatureVerifier for Capture {
+        fn ready(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn verify(&self, _: &[u8], _: &[u8], who: &SignerIdentity) -> anyhow::Result<()> {
+            *self.0.borrow_mut() = Some(who.clone());
+            anyhow::bail!("captured")
+        }
+    }
+
+    /// Run the Cosign adapter on a stand-in that records how it was called.
+    fn call_cosign(exit: u8) -> (anyhow::Result<()>, String, String) {
+        let scene = Scene::new();
+        let capture = Capture(Default::default());
+        let executable = attest::upgrade::install::ExecutableFile::at(&scene.installed()).unwrap();
+        attest::upgrade::upgrade(&scene.request, &scene.page, &capture, &executable).unwrap_err();
+        let identity = capture.0.into_inner().unwrap();
+
+        let directory = tempfile::tempdir().unwrap();
+        let cosign = directory.path().join("cosign");
+        let seen = directory.path().display();
+        std::fs::write(
+            &cosign,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{seen}/args'\nenv > '{seen}/env'\nexit {exit}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cosign, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let verdict = Cosign::at(&cosign).verify(b"manifest", b"bundle", &identity);
+        let read = |name| std::fs::read_to_string(directory.path().join(name)).unwrap();
+        (verdict, read("args"), read("env"))
+    }
+
+    #[test]
+    fn forging_a_release_from_another_workflow_is_refused() {
+        let (verdict, arguments, _) = call_cosign(0);
+        verdict.unwrap();
+        for (flag, value) in [
+            ("--certificate-identity", "https://github.com/Alien6-Studio/continuum-attest/.github/workflows/release.yml@refs/tags/v1.1.0"),
+            ("--certificate-oidc-issuer", "https://token.actions.githubusercontent.com"),
+            ("--certificate-github-workflow-sha", "08ad5ce04b36bc60b31b9bc25e699fe6c4f00d72"),
+        ] {
+            assert!(
+                arguments.contains(&format!("{flag}\n{value}\n")),
+                "Cosign was not asked to enforce {flag}"
+            );
+        }
+        assert!(!arguments.contains("insecure") && !arguments.contains("regexp"));
+    }
+
+    #[test]
+    fn forging_a_release_signature_cosign_rejects_is_refused() {
+        assert!(call_cosign(1).0.is_err());
+    }
+
+    /// Set in a child process: a test must not change its own environment
+    /// while others run.
+    #[test]
+    fn forging_the_trust_root_through_the_environment_is_refused() {
+        const INNER: &str = "ATTEST_TEST_COSIGN_ENVIRONMENT";
+        if std::env::var_os(INNER).is_some() {
+            let (_, _, environment) = call_cosign(0);
+            assert!(environment.contains("PATH="));
+            assert!(!environment.contains("forged"), "{environment}");
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "upgrade::forging_the_trust_root_through_the_environment_is_refused",
+            ])
+            .env(INNER, "1")
+            .env("SIGSTORE_ROOT_FILE", "forged")
+            .env("SIGSTORE_REKOR_PUBLIC_KEY", "forged")
+            .env("TUF_ROOT", "forged")
+            .env("COSIGN_INSECURE_IGNORE_TLOG", "forged")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
+
+/// A diagnosis that calls a broken trust setup ready, or that repeats a
+/// secret, is worse than none: its output is what people act on and paste.
+mod doctor {
+    use attest::doctor::{diagnose, Options, Report, Reuse, Status};
+    use attest::keys::KeyStore;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    const SECRET: &str = "hunter2-never-print-me";
+
+    struct Scene {
+        dir: tempfile::TempDir,
+        key: String,
+    }
+
+    impl Scene {
+        /// One step, and a store that trusts the only key it accepts.
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            for name in ["workspace", "receipts"] {
+                fs::create_dir_all(dir.path().join(name)).unwrap();
+            }
+            fs::write(dir.path().join("workspace/in"), "input").unwrap();
+            let key = KeyStore::new(dir.path().join("policy"))
+                .generate("ci")
+                .unwrap();
+            fs::write(
+                dir.path().join("policy/requirements.yaml"),
+                format!(
+                    "schema_version: 1\nsteps:\n  - name: build\n    command: [sh]\n    inputs: [in]\n    outputs: [out]\n    allowed_keys: [\"{key}\"]\n"
+                ),
+            )
+            .unwrap();
+            Self { dir, key }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+
+        fn options(&self, receipts: &Path) -> Options {
+            Options {
+                workspace: self.path("workspace"),
+                pipeline: None,
+                requirements: Some(self.path("policy/requirements.yaml")),
+                step: None,
+                reuse: Some(Reuse {
+                    receipts: receipts.to_path_buf(),
+                    trust_store: self.path("policy/.attest/trust"),
+                }),
+                sign: false,
+                key: None,
+                identity: false,
+                require_source: false,
+            }
+        }
+
+        fn diagnose(&self, receipts: &Path) -> Report {
+            diagnose(&self.options(receipts)).unwrap()
+        }
+    }
+
+    fn blocking(report: &Report) -> Vec<&str> {
+        report
+            .checks
+            .iter()
+            .filter(|check| check.status == Status::Blocking)
+            .map(|check| check.id)
+            .collect()
+    }
+
+    /// The other tests mean nothing if the scene is blocked to begin with.
+    #[test]
+    fn a_sound_setup_is_ready() {
+        let scene = Scene::new();
+        let report = scene.diagnose(&scene.path("receipts"));
+        assert!(blocking(&report).is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn forging_readiness_from_an_unreadable_trust_store_is_refused() {
+        let scene = Scene::new();
+        fs::write(scene.path("policy/.attest/trust/trust.toml"), "version = [").unwrap();
+        let report = scene.diagnose(&scene.path("receipts"));
+        assert_eq!(blocking(&report), ["reuse.trust_store"]);
+    }
+
+    #[test]
+    fn forging_readiness_from_a_revoked_key_is_refused() {
+        let scene = Scene::new();
+        KeyStore::new(scene.path("policy"))
+            .revoke(&scene.key)
+            .unwrap();
+        let report = scene.diagnose(&scene.path("receipts"));
+        assert_eq!(blocking(&report), ["reuse.allowed_keys"]);
+    }
+
+    #[test]
+    fn forging_readiness_with_policy_among_the_receipts_is_refused() {
+        let scene = Scene::new();
+        let report = scene.diagnose(&scene.path("policy"));
+        assert_eq!(blocking(&report), ["reuse.policy"]);
+    }
+
+    #[test]
+    fn forging_readiness_to_sign_with_a_broken_trust_policy_is_refused() {
+        let scene = Scene::new();
+        let trust = scene.path("workspace/.attest/trust");
+        fs::create_dir_all(&trust).unwrap();
+        fs::write(trust.join("trust.toml"), format!("token = {SECRET}")).unwrap();
+        let report = diagnose(&Options {
+            sign: true,
+            ..scene.options(&scene.path("receipts"))
+        })
+        .unwrap();
+        assert_eq!(blocking(&report), ["signing.key"]);
+        assert!(!format!("{report:?}").contains(SECRET), "{report:?}");
     }
 }

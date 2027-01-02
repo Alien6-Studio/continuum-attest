@@ -1,0 +1,12 @@
+schema_version: 1
+steps:
+  - name: build
+    command: [cp, src/message.txt, message.out]
+    inputs: [src, toolchain.txt]
+    outputs: [message.out]
+    allowed_keys: [8197582351ad84a18472c2a6e3134e8f]
+  - name: test
+    command: [grep, -q, hello, src/message.txt]
+    inputs: [src, toolchain.txt]
+    outputs: []
+    allowed_keys: [8197582351ad84a18472c2a6e3134e8f]

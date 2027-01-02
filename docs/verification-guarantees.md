@@ -44,6 +44,15 @@ An invalid command line also exits with `2`, with a message on stderr only.
 [verification result schema](../schemas/verification-result-v1.schema.json).
 The archive, evidence and import results are not covered by it.
 
+`attest check` decides something else: whether earlier evidence lets you skip
+running a step again. It exits with `1` when a step is not proven, and refuses
+any revoked key, whatever the receipt's date. Its
+[contract](specifications/attest-check-v1.md) is separate.
+
+`attest diff` decides nothing: it [compares](specifications/attest-diff-v1.md)
+two receipts, trusted or not. `attest evidence restore` applies the rules of
+`attest evidence verify`, and writes files only when they pass.
+
 ## What you control
 
 - **Your trust store.** Keep it apart from what the supplier sends. A key
@@ -62,7 +71,7 @@ The archive, evidence and import results are not covered by it.
 - [Recorded verdicts](../tests/fixtures/verdicts/README.md) fix the expected
   result of valid, altered and incomplete evidence.
 - [Compatibility fixtures](../tests/fixtures/compat/README.md) check that
-  evidence written by 0.1.0, 0.2.0, 0.3.0, 0.3.1 and 1.0.1 is still read.
+  evidence written by 0.1.0, 0.2.0, 0.3.0, 0.3.1, 1.0.1 and 1.0.2 is still read.
 
 These are the project's own tests. An independent review is cited here only
 with a public report stating its author, scope, revision, date and the status

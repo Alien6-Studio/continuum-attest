@@ -11,11 +11,11 @@ ref.
 
 | Run | Archive |
 | --- | --- |
-| Tag `v1.0.2` | `attest-v1.0.2-linux-x86_64.tar.gz` |
-| Any branch | `attest-v1.0.2-rehearsal-<sha7>-linux-x86_64.tar.gz` |
+| Tag `v1.1.0` | `attest-v1.1.0-linux-x86_64.tar.gz` |
+| Any branch | `attest-v1.1.0-rehearsal-<sha7>-linux-x86_64.tar.gz` |
 
 The `.build-info.json` file follows the same rule and records the ref: the tag
-name for a tag, the full ref (`refs/heads/release/1.0.2`) for a branch.
+name for a tag, the full ref (`refs/heads/release/1.1.0`) for a branch.
 
 ## Before the tag
 
@@ -34,7 +34,7 @@ expected and observed values.
 ## Rehearse
 
 ```console
-gh workflow run release.yml --ref release/1.0.2
+gh workflow run release.yml --ref release/1.1.0
 ```
 
 | | Branch | Tag |
@@ -65,8 +65,8 @@ branch cannot ask for the key.
 2. Create and push a signed tag on that commit:
 
    ```console
-   git tag -s v1.0.2 -m "attest 1.0.2"
-   git push origin v1.0.2
+   git tag -s v1.1.0 -m "attest 1.1.0"
+   git push origin v1.1.0
    ```
 
 3. Approve the `release` environment when the `sign` job asks for it.
@@ -77,14 +77,14 @@ branch cannot ask for the key.
    the tag, which the `release` environment accepts when it is limited to tags:
 
    ```console
-   gh workflow run publish-crate.yml --ref v1.0.2 -f tag=v1.0.2 -f dry_run=true
-   gh workflow run publish-crate.yml --ref v1.0.2 -f tag=v1.0.2 -f dry_run=false
+   gh workflow run publish-crate.yml --ref v1.1.0 -f tag=v1.1.0 -f dry_run=true
+   gh workflow run publish-crate.yml --ref v1.1.0 -f tag=v1.1.0 -f dry_run=false
    ```
 
 5. Install what was published:
 
    ```console
-   cargo install continuum-attest --version 1.0.2 --locked
+   cargo install continuum-attest --version 1.1.0 --locked
    attest --version
    ```
 
@@ -172,7 +172,7 @@ shell history:
 
 ```console
 read -rs ATTEST_ENTERPRISE_TOKEN && export ATTEST_ENTERPRISE_TOKEN
-python3 tools/enterprise-receipts.py retry --tag v1.0.2 --receipt release-artifacts
+python3 tools/enterprise-receipts.py retry --tag v1.1.0 --receipt release-artifacts
 unset ATTEST_ENTERPRISE_TOKEN
 ```
 

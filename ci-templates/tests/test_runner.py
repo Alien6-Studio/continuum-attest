@@ -292,9 +292,17 @@ class ComponentTests(unittest.TestCase):
         self.assertNotIn("  id_tokens:", component)
         self.assertIn("ATTEST_IDENTITY_TOKEN_ENV: ATTEST_CI_ID_TOKEN", component)
 
+    def test_both_integrations_pass_every_reuse_setting_to_the_runner(self):
+        action = (ROOT / "ci-templates/github/attest-action/action.yml").read_text()
+        component = (ROOT / "templates/attest.yml").read_text()
+        for name in ("requirements", "reuse", "reuse-receipts", "evidence-mode"):
+            variable = "ATTEST_" + name.upper().replace("-", "_") + ": "
+            self.assertIn(variable + "${{ inputs." + name + " }}", action)
+            self.assertRegex(component, variable + r'"?\$\[\[ inputs\.' + name + r" \]\]")
+
     def test_gitlab_embeds_the_same_tested_runner(self):
         component = (ROOT / "templates/attest.yml").read_text()
-        embedded = component.split("      python3 - <<'ATTEST_RUNNER'\n", 1)[1]
+        embedded = component.split("      python3 -I - <<'ATTEST_RUNNER'\n", 1)[1]
         embedded = embedded.split("      ATTEST_RUNNER\n", 1)[0]
         source = "".join(line[6:] + "\n" for line in embedded.splitlines())
         self.assertEqual(source, RUNNER.read_text())

@@ -1,0 +1,79 @@
+schema_version: 3
+pipeline_hash: 1711e7d2ee5ea443a8732cd0d9ee1355bae90b247741a29c667fa754dc831f1b
+steps:
+- name: build
+  input_hash: 35d510ed8c75bfba9504b7ba4256c8f18ada7fda11c47a65871d9071260866a0
+  output_hash: 7c61b5ab0434262aaec7d5afa5cb61277c6fcba958dac916c4103ec5abdbc2c4
+  duration_secs: 0
+  exit_code: 0
+  cache_hit: false
+  stdout: ''
+  stderr: ''
+timestamp: 2027-01-02T12:41:13.894234Z
+total_duration_secs: 0
+signature: 9af5d5c925981d883a07f4c4052c6b4bdac0e186933332933c173ce270f44bfc8512e51ee9b86e71011d99b8e123c2d3b916ab992c5ffeb882b04faaa8037806
+signer_public_key: 3e14012a610f82409d13aaf9a4e75fd7c3c9477a2984554331b8020f856f97f1
+attest_version: 1.0.2
+causal_events:
+- f671250cda1f7fdacddc4fe71c219766a9297d9fa6b3af67c46ea28cc185bdb2
+causal_chain_hash: f671250cda1f7fdacddc4fe71c219766a9297d9fa6b3af67c46ea28cc185bdb2
+provenance:
+  invocation_id: 95cc9768-7b5e-4b38-a83f-d8b0ab6fb31b
+  started_at: 2027-01-02T12:41:13.891821Z
+  pipeline_name: build
+  source: null
+  runner_os: macos
+  runner_arch: aarch64
+  ci: null
+  steps:
+  - name: build
+    needs: []
+    command_hash: 3053a425a4aa1eab1d4fe82937d7e32b207fb78a5e1f3bce2d40c2edfd1f69d1
+    inputs:
+    - src
+    - toolchain.txt
+    outputs:
+    - message.out
+  artifacts:
+  - step: build
+    path: message.out
+    kind: file
+    digest: 74eb3d18d78786b017a738d3410da5bc53cc12152b9515ab6e8e5eeb8c8b8072
+    algorithm: blake3
+  execution:
+    mode: wrapped
+    command:
+    - cp
+    - src/message.txt
+    - message.out
+isolation:
+  mode: none
+  platform: macos
+  controls:
+  - name: network
+    status: not-enforced
+    detail: steps run as ordinary processes
+  - name: filesystem
+    status: not-enforced
+    detail: steps see the whole filesystem
+  - name: capabilities
+    status: not-enforced
+    detail: steps keep the runner's privileges
+  - name: environment
+    status: not-enforced
+    detail: the runner's environment is inherited
+  - name: memory
+    status: not-enforced
+    detail: no limit
+  - name: open-files
+    status: not-enforced
+    detail: no limit
+  - name: cpu
+    status: not-enforced
+    detail: no limit
+  - name: timeout
+    status: not-enforced
+    detail: no limit
+  - name: inputs
+    status: not-enforced
+    detail: declared inputs held read-only and rehashed after execution; the same user can restore write permissions, so transient changes are not prevented

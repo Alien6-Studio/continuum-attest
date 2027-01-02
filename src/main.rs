@@ -66,6 +66,24 @@ enum Commands {
     /// Verify one or more attestation receipts
     Verify(VerifyArgs),
 
+    /// Decide offline which steps signed receipts already cover; runs nothing
+    Check(CheckArgs),
+
+    /// Show what changed between two wrapped receipts, or since one; runs nothing
+    Diff(DiffArgs),
+
+    /// Explain what would leave a run's evidence incomplete or unsigned; changes nothing
+    Doctor(DoctorArgs),
+
+    /// Run or show a step that a requirements file defines by name
+    Step {
+        #[command(subcommand)]
+        action: StepCommands,
+    },
+
+    /// Replace this executable with a published, signature-checked release
+    Upgrade(UpgradeArgs),
+
     /// Timestamp an existing receipt signature without a private key
     Timestamp(TimestampArgs),
 
@@ -444,6 +462,13 @@ struct RunArgs {
         help = "Write build and evidence outcomes as JSON (--wrap only)"
     )]
     report: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Write the input manifest, for 'attest diff' to name changed inputs (--wrap only)"
+    )]
+    input_manifest: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -520,6 +545,243 @@ struct HashArgs {
         help = "Workspace root (default: current directory)"
     )]
     workspace: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct CheckArgs {
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "What each step must have run, on which inputs, and which keys may vouch for it"
+    )]
+    requirements: String,
+
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Check only this step of the requirements (default: every step)"
+    )]
+    step: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Workspace root (default: current directory)"
+    )]
+    workspace: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Directory holding candidate receipts (.yaml, .yml); subdirectories are not read"
+    )]
+    receipts: String,
+
+    #[arg(long, value_name = "DIR", help = "Directory of trusted public keys")]
+    trust_store: String,
+
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        default_value = "text",
+        help = "Output format: text or json"
+    )]
+    format: String,
+}
+
+#[derive(clap::Args)]
+struct DoctorArgs {
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Workspace root (default: current directory)"
+    )]
+    workspace: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with = "requirements",
+        help = "Pipeline file to look at (default: the workspace's attest.yaml, if any)"
+    )]
+    config: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Requirements file whose steps will be run or reused"
+    )]
+    requirements: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Look only at this step of the requirements"
+    )]
+    step: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Receipts directory that `attest check` will read"
+    )]
+    receipts: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Trust store that `attest check` will use"
+    )]
+    trust_store: Option<PathBuf>,
+
+    #[arg(long, help = "The run will be signed")]
+    sign: bool,
+
+    #[arg(
+        long,
+        value_name = "KEY_ID",
+        help = "Signing key id (see 'attest keys list')"
+    )]
+    key: Option<String>,
+
+    #[arg(long, help = "A workflow identity will be attached, with Cosign")]
+    identity: bool,
+
+    #[arg(long, help = "The receipt must name its Git commit and repository")]
+    require_source: bool,
+
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        default_value = "text",
+        help = "Output format: text or json"
+    )]
+    format: String,
+}
+
+#[derive(clap::Args)]
+struct DiffArgs {
+    #[arg(value_name = "BASE", help = "Receipt to compare from")]
+    base: PathBuf,
+
+    #[arg(
+        value_name = "OTHER",
+        conflicts_with = "workspace",
+        help = "Receipt to compare with (default: the workspace)"
+    )]
+    other: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Workspace to compare with (default: current directory)"
+    )]
+    workspace: Option<String>,
+
+    #[arg(
+        long = "input-manifest",
+        value_name = "FILE",
+        help = "Input manifest kept with a compared receipt, repeatable; names the changed inputs"
+    )]
+    input_manifests: Vec<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Trust store to report whether each receipt verifies"
+    )]
+    trust_store: Option<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Print the recorded arguments, which may hold secrets, instead of their positions"
+    )]
+    show_arguments: bool,
+
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        default_value = "text",
+        help = "Output format: text or json"
+    )]
+    format: String,
+}
+
+#[derive(Subcommand)]
+enum StepCommands {
+    /// Wrap the command a step defines, exactly as `attest check` compares it
+    Run(StepRunArgs),
+    /// Print a step's definition without running it
+    Show {
+        #[arg(value_name = "NAME", help = "Step name in the requirements file")]
+        name: String,
+
+        #[arg(long, value_name = "FILE", help = "File that defines the step")]
+        requirements: PathBuf,
+
+        #[arg(
+            long,
+            value_name = "FORMAT",
+            default_value = "text",
+            help = "Output format: text or json"
+        )]
+        format: String,
+    },
+}
+
+/// No command, input or output can be given here: the definition is the only
+/// source, so a receipt cannot claim the step's name for something else.
+#[derive(clap::Args)]
+struct StepRunArgs {
+    #[arg(value_name = "NAME", help = "Step name in the requirements file")]
+    name: String,
+
+    #[arg(long, value_name = "FILE", help = "File that defines the step")]
+    requirements: PathBuf,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Workspace root (default: current directory)"
+    )]
+    workspace: Option<String>,
+
+    #[arg(long, help = "Cryptographically sign the receipt")]
+    sign: bool,
+
+    #[arg(
+        long,
+        value_name = "KEY_ID",
+        help = "Signing key id (see 'attest keys list')"
+    )]
+    key: Option<String>,
+
+    #[arg(
+        long,
+        help = "Request an RFC 3161 timestamp over the signature (requires --sign)"
+    )]
+    timestamp: bool,
+
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "HTTPS timestamp authority to use with --timestamp"
+    )]
+    tsa: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Write build and evidence outcomes as JSON"
+    )]
+    report: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Write the input manifest, for 'attest diff' to name changed inputs"
+    )]
+    input_manifest: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -861,6 +1123,35 @@ struct EvidencePackArgs {
 #[derive(clap::Args)]
 struct EvidenceVerifyArgs {
     archive: PathBuf,
+    #[arg(
+        long,
+        help = "Also verify separately distributed artifacts under this directory"
+    )]
+    artifact_root: Option<PathBuf>,
+    #[arg(long, default_value = "text", value_parser = ["text", "json"])]
+    format: String,
+    #[command(flatten)]
+    recipient: EvidenceRecipientArgs,
+}
+
+#[derive(clap::Args)]
+struct EvidenceRestoreArgs {
+    archive: PathBuf,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "New directory to create with the verified outputs; refused if it exists"
+    )]
+    destination: PathBuf,
+    #[arg(long, default_value = "text", value_parser = ["text", "json"])]
+    format: String,
+    #[command(flatten)]
+    recipient: EvidenceRecipientArgs,
+}
+
+/// What the recipient of a package requires and trusts.
+#[derive(clap::Args)]
+struct EvidenceRecipientArgs {
     #[arg(long, help = "Recipient's independently provisioned trust store")]
     trust_store: PathBuf,
     #[arg(
@@ -870,16 +1161,9 @@ struct EvidenceVerifyArgs {
     identity_policy: Option<PathBuf>,
     #[arg(
         long,
-        help = "Also verify separately distributed artifacts under this directory"
-    )]
-    artifact_root: Option<PathBuf>,
-    #[arg(
-        long,
         help = "Recipient's required properties (default: signature,success,artifacts,capsule,linkage; comma-separated, repeatable)"
     )]
     require: Vec<String>,
-    #[arg(long, default_value = "text", value_parser = ["text", "json"])]
-    format: String,
     #[command(flatten)]
     log: LogVerificationArgs,
 }
@@ -963,6 +1247,8 @@ enum EvidenceCommands {
     Pack(EvidencePackArgs),
     /// Require trusted signature, successful build and matching artifact bytes
     Verify(EvidenceVerifyArgs),
+    /// Verify a package, then write its declared outputs to a new directory
+    Restore(EvidenceRestoreArgs),
 }
 
 #[derive(Subcommand)]
@@ -980,12 +1266,34 @@ enum IdentityCommands {
     },
 }
 
+#[derive(clap::Args)]
+struct UpgradeArgs {
+    /// Only report whether a newer stable release exists (exit 1 if so)
+    #[arg(long, conflicts_with_all = ["version", "allow_downgrade"])]
+    check: bool,
+    /// Install this published stable release instead of the latest one
+    #[arg(long, value_name = "X.Y.Z", value_parser = attest::upgrade::parse_stable)]
+    version: Option<semver::Version>,
+    /// Accept a --version older than the installed one
+    #[arg(long, requires = "version")]
+    allow_downgrade: bool,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     init_logging(cli.quiet, cli.verbose);
     if !cli.quiet {
         attest::provenance::enable_ci_warnings();
+    }
+    // Needs no project, and a broken one in the current directory would end
+    // with the exit code that means an update is available.
+    if let Commands::Upgrade(args) = &cli.command {
+        std::process::exit(handle_upgrade(args));
+    }
+    // A project that cannot be opened is a finding here, not a crash.
+    if let Commands::Doctor(args) = cli.command {
+        std::process::exit(handle_doctor(args));
     }
     let attest = AttestCore::new().await?;
     let code = dispatch(&attest, cli.command).await?;
@@ -1025,6 +1333,11 @@ async fn dispatch(attest: &AttestCore, command: Commands) -> Result<i32> {
         Commands::Hash(args) => handle_hash(args),
         Commands::Capsule { action } => handle_capsule(action),
         Commands::Verify(args) => handle_verify(args),
+        Commands::Check(args) => handle_check(args),
+        Commands::Diff(args) => handle_diff(args),
+        Commands::Doctor(args) => handle_doctor(args),
+        Commands::Step { action } => handle_step(action),
+        Commands::Upgrade(args) => handle_upgrade(&args),
         Commands::Timestamp(args) => handle_timestamp(args),
         Commands::Export(args) => handle_export(args),
         Commands::Import(args) => handle_import(args),
@@ -1098,32 +1411,49 @@ fn handle_identity(action: IdentityCommands) -> i32 {
     }
 }
 
-/// Every rule an `attest run` command line must meet before anything runs:
-/// a wrapped command, a pipeline, or a pipeline replayed for
-/// reproducibility all pass through here.
-fn run_prerequisites(args: &RunArgs) -> Vec<Prerequisite> {
+/// What signing options need of each other, wherever a step is executed.
+fn signing_prerequisites(
+    sign: bool,
+    key: Option<&str>,
+    timestamp: bool,
+    tsa: Option<&str>,
+) -> Vec<Prerequisite> {
     vec![
         Prerequisite {
             option: "--timestamp",
-            given: args.timestamp,
+            given: timestamp,
             requires: "--sign",
-            met: args.sign,
+            met: sign,
             why: "there is no signature to timestamp",
         },
         Prerequisite {
             option: "--key",
-            given: args.key.is_some(),
+            given: key.is_some(),
             requires: "--sign",
-            met: args.sign,
+            met: sign,
             why: "a key was named but nothing would be signed",
         },
         Prerequisite {
             option: "--tsa",
-            given: args.tsa.is_some(),
+            given: tsa.is_some(),
             requires: "--timestamp",
-            met: args.timestamp,
+            met: timestamp,
             why: "an authority was named but no timestamp was requested",
         },
+    ]
+}
+
+/// Every rule an `attest run` command line must meet before anything runs:
+/// a wrapped command, a pipeline, or a pipeline replayed for
+/// reproducibility all pass through here.
+fn run_prerequisites(args: &RunArgs) -> Vec<Prerequisite> {
+    let mut rules = signing_prerequisites(
+        args.sign,
+        args.key.as_deref(),
+        args.timestamp,
+        args.tsa.as_deref(),
+    );
+    rules.extend([
         Prerequisite {
             option: "--wrap",
             given: args.wrap,
@@ -1201,7 +1531,15 @@ fn run_prerequisites(args: &RunArgs) -> Vec<Prerequisite> {
             met: args.wrap,
             why: "a wrap report describes one existing build command",
         },
-    ]
+        Prerequisite {
+            option: "--input-manifest",
+            given: args.input_manifest.is_some(),
+            requires: "--wrap",
+            met: args.wrap,
+            why: "it lists the declared inputs of one wrapped command",
+        },
+    ]);
+    rules
 }
 
 async fn handle_run(attest: &AttestCore, args: RunArgs) -> i32 {
@@ -1245,10 +1583,14 @@ fn handle_wrap(args: RunArgs) -> i32 {
         tsa: requested_tsa(args.timestamp, args.tsa),
         workspace: workspace_or_current(args.workspace),
     };
-    exit_code(attest::wrap::run_wrap_with_report(
+    let files = attest::wrap::WrapFiles {
+        report: args.report,
+        input_manifest: args.input_manifest,
+    };
+    exit_code(attest::wrap::run_wrap_with_files(
         &args.command,
         &options,
-        args.report.as_deref(),
+        &files,
     ))
 }
 
@@ -1782,6 +2124,42 @@ fn handle_evidence(action: EvidenceCommands) -> i32 {
                 report_operational_error(&args.archive.display().to_string(), &error, &args.format)
             }
         },
+        EvidenceCommands::Restore(args) => match evidence_restoration(&args) {
+            Ok(restoration) => {
+                print_restoration(&restoration, &args.format);
+                i32::from(restoration.restored.is_none())
+            }
+            Err(error) => {
+                report_operational_error(&args.archive.display().to_string(), &error, &args.format)
+            }
+        },
+    }
+}
+
+fn print_restoration(restoration: &attest::evidence::Restoration, format: &str) {
+    if format == "json" {
+        println!(
+            "{}",
+            serde_json::to_string(restoration).expect("restoration serializes")
+        );
+    } else {
+        print_text_verdict(&restoration.verdict);
+        match &restoration.restored {
+            Some(restored) => {
+                println!(
+                    "restored {} file(s) to {}",
+                    restored.files.len(),
+                    restored.destination
+                );
+                for file in &restored.files {
+                    println!("  {}", printable(&file.path));
+                }
+            }
+            None => println!("nothing restored: the package was not accepted"),
+        }
+    }
+    for warning in &restoration.verdict.warnings {
+        eprintln!("warning: {warning}");
     }
 }
 
@@ -1811,6 +2189,43 @@ fn read_checkpoint(path: &Path, what: &'static str, invalid: &'static str) -> Re
 }
 
 fn evidence_verdict(args: &EvidenceVerifyArgs) -> Result<attest::verify::ReceiptVerdict> {
+    let recipient = &args.recipient;
+    with_recipient_policy(recipient, |identity, requirements, material| {
+        attest::evidence::verify_with_policy_and_log(
+            &args.archive,
+            &recipient.trust_store,
+            identity,
+            args.artifact_root.as_deref(),
+            requirements,
+            material,
+        )
+    })
+}
+
+fn evidence_restoration(args: &EvidenceRestoreArgs) -> Result<attest::evidence::Restoration> {
+    let recipient = &args.recipient;
+    with_recipient_policy(recipient, |identity, requirements, material| {
+        attest::evidence::restore(
+            &args.archive,
+            &args.destination,
+            &recipient.trust_store,
+            identity,
+            requirements,
+            material,
+        )
+    })
+}
+
+/// Load everything the recipient decides, and hand it to one judgement of
+/// the package: verification and restoration accept exactly the same.
+fn with_recipient_policy<T>(
+    args: &EvidenceRecipientArgs,
+    judge: impl FnOnce(
+        Option<&attest::identity::IdentityPolicy>,
+        &attest::verify::Policy,
+        &attest::publication::record::VerificationMaterial<'_>,
+    ) -> Result<T>,
+) -> Result<T> {
     let policy = args
         .identity_policy
         .as_deref()
@@ -1850,14 +2265,7 @@ fn evidence_verdict(args: &EvidenceVerifyArgs) -> Result<attest::verify::Receipt
         reference_checkpoint: reference.as_deref(),
         comparison: comparison.as_deref(),
     };
-    attest::evidence::verify_with_policy_and_log(
-        &args.archive,
-        &args.trust_store,
-        policy.as_ref(),
-        args.artifact_root.as_deref(),
-        &requirements,
-        &material,
-    )
+    judge(policy.as_ref(), &requirements, &material)
 }
 
 /// An option whose effect depends on another option. Every such pairing is
@@ -1887,6 +2295,508 @@ fn refuse_unmet(rules: &[Prerequisite]) {
             std::process::exit(2);
         }
     }
+}
+
+/// Check for a newer release, or replace this executable with one.
+///
+/// Exit codes: 0 = current, newer or upgraded, 1 = `--check` found an update,
+/// 2 = nothing could be established, or the upgrade was refused.
+fn handle_upgrade(args: &UpgradeArgs) -> i32 {
+    // The HTTP client is synchronous and cannot live inside the async runtime.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| exit_code(run_upgrade(args)))
+            .join()
+            .unwrap_or_else(|_| operational_error("the upgrade stopped unexpectedly"))
+    })
+}
+
+fn run_upgrade(args: &UpgradeArgs) -> Result<i32> {
+    use attest::upgrade::{self, cosign::Cosign, github::GitHubReleases, install::ExecutableFile};
+
+    let installed = semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
+    let source = GitHubReleases::new()?;
+    if args.check {
+        let latest = upgrade::latest_stable(&source)?;
+        let available = latest > installed;
+        println!("installed: {installed}");
+        println!("latest stable: {latest}");
+        println!("update available: {}", if available { "yes" } else { "no" });
+        return Ok(i32::from(available));
+    }
+
+    let executable = ExecutableFile::current()?;
+    let request = upgrade::Request {
+        installed: installed.clone(),
+        target: match &args.version {
+            Some(version) => upgrade::Target::Exact(version.clone()),
+            None => upgrade::Target::LatestStable,
+        },
+        allow_downgrade: args.allow_downgrade,
+        automated: upgrade::is_automated(|name| {
+            std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+        }),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+    };
+    match upgrade::upgrade(&request, &source, &Cosign::on_path(), &executable)? {
+        upgrade::Outcome::AlreadyCurrent => println!("attest {installed} is already current"),
+        upgrade::Outcome::Installed(version) => println!(
+            "attest {installed} replaced by {version} in {}",
+            executable.path().display()
+        ),
+    }
+    Ok(0)
+}
+
+/// Handle the decision whether signed evidence already covers required steps.
+///
+/// Exit codes: 0 = every step is proven, 1 = at least one is not, 2 = the
+/// question could not be asked (policy, trust store or directory unreadable).
+fn handle_check(args: CheckArgs) -> i32 {
+    if !is_report_format(&args.format) {
+        return operational_error(format!(
+            "unsupported --format '{}' (expected text or json)",
+            args.format
+        ));
+    }
+    match check_steps(&args) {
+        Ok(report) => {
+            print_check_report(&report, &args.format);
+            i32::from(!report.all_proven())
+        }
+        Err(error) => report_operational_error(&args.requirements, &error, &args.format),
+    }
+}
+
+fn check_steps(args: &CheckArgs) -> Result<attest::check::Report> {
+    use attest::check::{check, require_independent, CheckOptions, Requirements};
+
+    let path = Path::new(&args.requirements);
+    let mut requirements = Requirements::read(path)?;
+    if let Some(name) = &args.step {
+        requirements = requirements.select(name)?;
+    }
+    let options = CheckOptions {
+        workspace: workspace_or_current(args.workspace.clone()),
+        receipts: PathBuf::from(&args.receipts),
+        trust_store: PathBuf::from(&args.trust_store),
+        now: None,
+    };
+    require_independent("the requirements file", path, &options.receipts)?;
+    let (report, _) = check(&requirements, &options)?;
+    Ok(report)
+}
+
+/// Handle `attest doctor`. Exit codes: 0 nothing prevents the selected
+/// operation, 1 something does, 2 the diagnosis could not be made.
+fn handle_doctor(args: DoctorArgs) -> i32 {
+    use attest::doctor::{diagnose, Options, Reuse, Verdict};
+
+    if !is_report_format(&args.format) {
+        return operational_error(format!(
+            "unsupported --format '{}' (expected text or json)",
+            args.format
+        ));
+    }
+    refuse_unmet(&doctor_prerequisites(&args));
+    let options = Options {
+        workspace: workspace_or_current(args.workspace),
+        pipeline: args.config,
+        requirements: args.requirements,
+        step: args.step,
+        reuse: args
+            .receipts
+            .zip(args.trust_store)
+            .map(|(receipts, trust_store)| Reuse {
+                receipts,
+                trust_store,
+            }),
+        sign: args.sign,
+        key: args.key,
+        identity: args.identity,
+        require_source: args.require_source,
+    };
+    let report = match diagnose(&options) {
+        Ok(report) => report,
+        Err(error) => {
+            let subject = options.workspace.display().to_string();
+            return report_operational_error(&subject, &error, &args.format);
+        }
+    };
+    let printed = if args.format == "json" {
+        serde_json::to_string(&report).map_err(Into::into)
+    } else {
+        Ok(doctor_text(&report))
+    };
+    match print_line(printed) {
+        0 if report.verdict == Verdict::Blocked => 1,
+        code => code,
+    }
+}
+
+fn doctor_prerequisites(args: &DoctorArgs) -> Vec<Prerequisite> {
+    let mut rules = signing_prerequisites(args.sign, args.key.as_deref(), false, None);
+    rules.extend([
+        Prerequisite {
+            option: "--step",
+            given: args.step.is_some(),
+            requires: "--requirements",
+            met: args.requirements.is_some(),
+            why: "a step is selected among those that a requirements file defines",
+        },
+        Prerequisite {
+            option: "--receipts",
+            given: args.receipts.is_some(),
+            requires: "--requirements and --trust-store",
+            met: args.requirements.is_some() && args.trust_store.is_some(),
+            why: "receipts are judged against both",
+        },
+        Prerequisite {
+            option: "--trust-store",
+            given: args.trust_store.is_some(),
+            requires: "--receipts",
+            met: args.receipts.is_some(),
+            why: "the store only matters for receipts to check",
+        },
+    ]);
+    rules
+}
+
+fn doctor_text(report: &attest::doctor::Report) -> String {
+    use attest::doctor::{Status, Verdict};
+
+    let mut lines = Vec::new();
+    for check in &report.checks {
+        let status = match check.status {
+            Status::Ok => "ok",
+            Status::Warning => "warning",
+            Status::Blocking => "BLOCKING",
+            Status::NotChecked => "not checked",
+        };
+        let step = check
+            .step
+            .as_ref()
+            .map(|name| format!(" [{}]", printable(name)))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{status:<11}  {}{step}: {}",
+            check.id,
+            printable(&check.reason)
+        ));
+        if let Some(remediation) = &check.remediation {
+            lines.push(format!("             -> {}", printable(remediation)));
+        }
+    }
+    let count = |status| {
+        report
+            .checks
+            .iter()
+            .filter(|check| check.status == status)
+            .count()
+    };
+    lines.push(format!(
+        "{}: {} blocking, {} warning(s), {} not checked",
+        match report.verdict {
+            Verdict::Ready => "ready",
+            Verdict::Blocked => "blocked",
+        },
+        count(Status::Blocking),
+        count(Status::Warning),
+        count(Status::NotChecked)
+    ));
+    lines.join("\n")
+}
+
+/// Handle `attest diff`. Exit codes: 0 the compared content is the same, 1 it
+/// is not or cannot be told, 2 nothing could be compared.
+fn handle_diff(args: DiffArgs) -> i32 {
+    use attest::diff::{diff, Against, DiffOptions, Verdict};
+
+    if !is_report_format(&args.format) {
+        return operational_error(format!(
+            "unsupported --format '{}' (expected text or json)",
+            args.format
+        ));
+    }
+    let options = DiffOptions {
+        against: match args.other {
+            Some(receipt) => Against::Receipt(receipt),
+            None => Against::Workspace(workspace_or_current(args.workspace)),
+        },
+        base: args.base,
+        input_manifests: args.input_manifests,
+        trust_store: args.trust_store,
+        show_arguments: args.show_arguments,
+    };
+    let report = match diff(&options) {
+        Ok(report) => report,
+        Err(error) => {
+            let subject = options.base.display().to_string();
+            return report_operational_error(&subject, &error, &args.format);
+        }
+    };
+    let printed = if args.format == "json" {
+        serde_json::to_string(&report).map_err(Into::into)
+    } else {
+        Ok(diff_text(&report))
+    };
+    match print_line(printed) {
+        0 if report.verdict == Verdict::Different => 1,
+        code => code,
+    }
+}
+
+fn diff_text(report: &attest::diff::Report) -> String {
+    use attest::diff::Verdict;
+
+    let content = &report.content;
+    let mut lines = vec![diff_receipt("base", &report.base)];
+    lines.push(match &report.other {
+        Some(other) => diff_receipt("other", other),
+        None => "other  the workspace".to_string(),
+    });
+    lines.push(String::new());
+    lines.push(diff_field("step", &content.step));
+    lines.extend(diff_command(&content.command));
+    lines.push(diff_field("declared inputs", &content.declared_inputs));
+    lines.push(diff_field("declared outputs", &content.declared_outputs));
+    lines.extend(diff_files("inputs", &content.inputs));
+    lines.extend(diff_files("outputs", &content.outputs));
+    lines.push(diff_field("exit code", &content.exit_code));
+    if let Some(provenance) = &report.provenance {
+        lines.push(String::new());
+        lines.push(diff_field("signer", &provenance.signer));
+        let fields = &provenance.differing_fields;
+        if !fields.is_empty() {
+            lines.push(format!("provenance        differs: {}", fields.join(", ")));
+        }
+    }
+    lines.push(String::new());
+    lines.push(
+        match report.verdict {
+            Verdict::Same => "SAME: no difference in the compared content",
+            Verdict::Different => "DIFFERENT: see above",
+        }
+        .to_string(),
+    );
+    lines.push("A comparison is not a reason to skip a step: see 'attest check'.".to_string());
+    lines.join("\n")
+}
+
+fn diff_status(status: attest::diff::Status) -> &'static str {
+    use attest::diff::Status;
+
+    match status {
+        Status::Same => "same",
+        Status::Changed => "changed",
+        Status::Undetermined => "undetermined",
+        Status::NotCompared => "not compared",
+    }
+}
+
+fn diff_field<T: serde::Serialize>(name: &str, compared: &attest::diff::Comparison<T>) -> String {
+    use attest::diff::Status;
+
+    let value = |side: &Option<T>| {
+        let json = serde_json::to_string(side).unwrap_or_default();
+        printable(&json)
+    };
+    let mut line = format!("{name:<17} {}", diff_status(compared.status));
+    if compared.status == Status::Changed {
+        let (base, other) = (value(&compared.base), value(&compared.other));
+        line.push_str(&format!(": {base} -> {other}"));
+    }
+    line
+}
+
+fn diff_files(name: &str, compared: &attest::diff::FilesComparison) -> Vec<String> {
+    use attest::diff::Change;
+
+    let mut lines = vec![format!("{name:<17} {}", diff_status(compared.status))];
+    for file in compared.files.iter().flatten() {
+        let change = match file.change {
+            Change::Added => "added",
+            Change::Removed => "removed",
+            Change::Modified => "modified",
+        };
+        lines.push(format!("  {change:<9} {}", printable(&file.path)));
+    }
+    if let Some(detail) = &compared.detail {
+        lines.push(format!("  {}", printable(detail)));
+    }
+    lines
+}
+
+fn diff_receipt(name: &str, side: &attest::diff::ReceiptSide) -> String {
+    use attest::diff::Verification;
+    let verification = match side.verification {
+        Verification::Trusted => "trusted",
+        Verification::NotTrusted => "NOT TRUSTED",
+        Verification::NotEvaluated => "not verified",
+    };
+    format!(
+        "{name:<6} {} [{verification}: {}]",
+        printable(&side.file),
+        printable(&side.detail)
+    )
+}
+
+fn diff_command(command: &attest::diff::CommandComparison) -> Vec<String> {
+    use attest::diff::Status;
+
+    let mut lines = vec![format!("{:<17} {}", "command", diff_status(command.status))];
+    if command.status == Status::Changed {
+        lines.push(format!(
+            "  {} -> {} arguments; positions that differ: {:?}",
+            command.base_arguments, command.other_arguments, command.differing_positions
+        ));
+    }
+    for (name, arguments) in [("base", &command.base), ("other", &command.other)] {
+        if let Some(arguments) = arguments {
+            let json = serde_json::to_string(arguments).unwrap_or_default();
+            lines.push(format!("  {name:<5} {}", printable(&json)));
+        }
+    }
+    lines
+}
+
+/// Handle a step taken from its definition.
+///
+/// `run` has the exit codes of `attest run --wrap`. Whatever is wrong with
+/// the definition or the options exits 2 before the command starts.
+fn handle_step(action: StepCommands) -> i32 {
+    use attest::check::Requirements;
+
+    match action {
+        StepCommands::Run(args) => {
+            refuse_unmet(&signing_prerequisites(
+                args.sign,
+                args.key.as_deref(),
+                args.timestamp,
+                args.tsa.as_deref(),
+            ));
+            let step = match Requirements::read(&args.requirements)
+                .and_then(|all| all.step(&args.name).cloned())
+            {
+                Ok(step) => step,
+                Err(error) => return operational_error(error),
+            };
+            let options = attest::wrap::WrapOptions {
+                name: step.name.clone(),
+                inputs: step.inputs.iter().map(PathBuf::from).collect(),
+                outputs: step.outputs.iter().map(PathBuf::from).collect(),
+                sign: args.sign,
+                key: args.key,
+                tsa: requested_tsa(args.timestamp, args.tsa),
+                workspace: workspace_or_current(args.workspace),
+            };
+            let files = attest::wrap::WrapFiles {
+                report: args.report,
+                input_manifest: args.input_manifest,
+            };
+            exit_code(attest::wrap::run_wrap_with_files(
+                &step.command,
+                &options,
+                &files,
+            ))
+        }
+        StepCommands::Show {
+            name,
+            requirements,
+            format,
+        } => {
+            if !is_report_format(&format) {
+                return operational_error(format!(
+                    "unsupported --format '{format}' (expected text or json)"
+                ));
+            }
+            print_line(Requirements::read(&requirements).and_then(|all| {
+                let step = all.step(&name)?;
+                step_definition(step, &format)
+            }))
+        }
+    }
+}
+
+/// A step as it is executed and compared. Lists are JSON in both formats:
+/// joined with spaces, two different commands could read the same.
+fn step_definition(step: &attest::check::StepRequirement, format: &str) -> Result<String> {
+    if format == "json" {
+        return Ok(serde_json::json!({
+            "schema_version": attest::check::REQUIREMENTS_VERSION,
+            "name": step.name,
+            "command": step.command,
+            "inputs": step.inputs,
+            "outputs": step.outputs,
+        })
+        .to_string());
+    }
+    Ok(format!(
+        "step     {}\ncommand  {}\ninputs   {}\noutputs  {}",
+        step.name,
+        serde_json::to_string(&step.command)?,
+        serde_json::to_string(&step.inputs)?,
+        serde_json::to_string(&step.outputs)?,
+    ))
+}
+
+/// Text with its control and invisible characters escaped, quotes left alone.
+fn printable(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\'' | '"' | '\\' => escaped.push(character),
+            _ => escaped.extend(character.escape_debug()),
+        }
+    }
+    escaped
+}
+
+fn print_check_report(report: &attest::check::Report, format: &str) {
+    use attest::check::Decision;
+
+    if format == "json" {
+        println!(
+            "{}",
+            serde_json::to_string(report).expect("report serializes")
+        );
+        return;
+    }
+    // A detail can quote a receipt or a file name; neither gets to drive the
+    // terminal.
+    for step in &report.steps {
+        match (&step.receipt, step.decision) {
+            (Some(receipt), Decision::Proven) => println!(
+                "proven      {}  ({}, key {})",
+                step.name,
+                printable(&receipt.file),
+                receipt.key_id
+            ),
+            _ => println!(
+                "not proven  {}  {}: {}",
+                step.name,
+                step.reason,
+                printable(&step.detail)
+            ),
+        }
+        for receipt in &step.conflicting_receipts {
+            println!("            conflicting: {}", printable(&receipt.file));
+        }
+    }
+    for ignored in &report.ignored_files {
+        println!(
+            "ignored     {}  {}",
+            printable(&ignored.file),
+            printable(&ignored.detail)
+        );
+    }
+    let proven = report
+        .steps
+        .iter()
+        .filter(|step| step.decision == Decision::Proven)
+        .count();
+    println!("{proven} of {} steps proven", report.steps.len());
 }
 
 /// Handle receipt verification.

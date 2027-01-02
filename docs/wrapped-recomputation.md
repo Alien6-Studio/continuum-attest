@@ -30,6 +30,11 @@ the command line or an inline shell program. The receipt does not dump the
 inherited environment, resolve the executable behind `PATH`, or attest
 undeclared inputs.
 
+To ask the same question of several steps at once, against requirements you
+wrote rather than against the receipt's own declarations, use
+[`attest check`](specifications/attest-check-v1.md). To see which aspect or
+file changed, use [`attest diff`](specifications/attest-diff-v1.md).
+
 ## Command and execution identity
 
 New receipts distinguish execution using the signed

@@ -1,0 +1,158 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:continuum-attest:doctor-result:v1",
+  "title": "Attest diagnosis v1",
+  "description": "The one document attest doctor --format json prints: a report (exit 0 or 1) or an error (exit 2).",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/report"
+    },
+    {
+      "$ref": "#/definitions/error"
+    }
+  ],
+  "definitions": {
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "step",
+        "status",
+        "reason",
+        "remediation"
+      ],
+      "properties": {
+        "id": {
+          "description": "Stable identifier. A check about steps or inputs appears once per step or problem.",
+          "enum": [
+            "git.available",
+            "git.worktree",
+            "git.revision",
+            "git.origin",
+            "git.branch",
+            "ci.context",
+            "workspace.storage",
+            "config.pipeline",
+            "config.requirements",
+            "step.program",
+            "step.inputs",
+            "step.outputs",
+            "signing.key",
+            "signing.allowed",
+            "reuse.receipts",
+            "reuse.trust_store",
+            "reuse.policy",
+            "reuse.allowed_keys",
+            "reuse.decision",
+            "cosign.available",
+            "identity.service"
+          ]
+        },
+        "step": {
+          "description": "The step concerned, or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "warning",
+            "blocking",
+            "not_checked"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "remediation": {
+          "description": "What the operator can do, or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "warning",
+                  "blocking"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "remediation": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "verdict",
+        "checks"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "verdict": {
+          "description": "blocked when at least one check is blocking, ready otherwise.",
+          "enum": [
+            "ready",
+            "blocked"
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/check"
+          }
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subject",
+        "verdict",
+        "error",
+        "detail"
+      ],
+      "properties": {
+        "subject": {
+          "type": "string"
+        },
+        "verdict": {
+          "const": "error"
+        },
+        "error": {
+          "enum": [
+            "operational",
+            "resource-limit"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

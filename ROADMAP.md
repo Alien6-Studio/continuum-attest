@@ -151,6 +151,30 @@ compatibility fixtures remain verifiable, the independent implementation
 agrees on shared cases, and the security review has no unresolved release
 blockers.
 
+## 1.1 — evidence that saves work
+
+**Status: in development.**
+
+**Outcome:** a build or test that a trusted machine already ran is not run
+again when its evidence still matches.
+
+- Decide offline which steps signed receipts cover, with
+  [`attest check`](docs/specifications/attest-check-v1.md).
+- Run a step exactly as its requirements define it, with `attest step run`.
+- Reuse a proven step in GitHub Actions and GitLab CI, after
+  [observing the decisions](docs/ci-adoption.md#reuse-a-step-that-is-already-proven)
+  without skipping anything.
+- Publish the receipt of a step that has no outputs, such as a test.
+- See what changed since a receipt, with
+  [`attest diff`](docs/specifications/attest-diff-v1.md).
+- Restore the verified outputs of an evidence package, with
+  [`attest evidence restore`](docs/evidence-format.md#restoring-the-outputs).
+- Find what would leave evidence incomplete before a build, with
+  [`attest doctor`](docs/specifications/attest-doctor-v1.md).
+- Install a newer signed release, with [`attest upgrade`](docs/upgrade.md).
+- Measure reuse on a small project, in a
+  [runnable example](examples/evidence-reuse/).
+
 ## Work to evaluate after the core milestones
 
 - **Dagger and other build engines:** first establish what evidence their

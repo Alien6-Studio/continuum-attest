@@ -98,6 +98,69 @@ impl Release {
         )
     }
 
+    /// A package whose trusted signer really signed these outputs, whatever
+    /// their layout: what a compromised or careless producer can send.
+    #[allow(dead_code)]
+    pub(super) fn declare_outputs(&self, outputs: &[(&str, &str, &[u8])]) {
+        let mut receipt: attest::storage::Receipt =
+            serde_yaml::from_slice(&std::fs::read(&self.receipt).unwrap()).unwrap();
+        let mut sorted = outputs.to_vec();
+        sorted.sort();
+        let mut manifest = format!("{}\n", attest::hashing::MANIFEST_HEADER);
+        let mut declared = Vec::new();
+        for (path, kind, bytes) in sorted {
+            let digest = blake3::hash(bytes).to_hex().to_string();
+            let letter = if kind == "file" { 'f' } else { 'l' };
+            manifest.push_str(&format!("{letter}:{digest} {path}\n"));
+            declared.push(attest::storage::ArtifactInfo {
+                step: "build".into(),
+                path: path.into(),
+                kind: kind.into(),
+                algorithm: "blake3".into(),
+                digest,
+            });
+        }
+        receipt.provenance.as_mut().unwrap().artifacts = declared;
+        receipt.steps[0].output_hash = blake3::hash(manifest.as_bytes()).to_hex().to_string();
+        let signing_key = KeyStore::new(self.producer.path())
+            .select_signing_key(Some(&self.key))
+            .unwrap()
+            .unwrap();
+        let keypair = attest::crypto::sign::AttestKeypair::from_signing_key(signing_key);
+        let signed = attest::storage::receipt_signing_bytes(&receipt).unwrap();
+        receipt.signature = Some(keypair.sign(signed.as_bytes()));
+        let receipt = serde_yaml::to_string(&receipt).unwrap().into_bytes();
+        self.mutate_archive(|entries| {
+            entries.retain(|entry| !entry.path.starts_with("artifacts/"));
+            for entry in entries.iter_mut() {
+                if entry.path == "receipt.yaml" {
+                    entry.bytes = receipt.clone();
+                }
+            }
+            for (path, _, bytes) in outputs {
+                entries.push(ArchiveEntry {
+                    path: format!("artifacts/{path}"),
+                    bytes: bytes.to_vec(),
+                });
+            }
+        });
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn restore(&self, destination: &str) -> Command {
+        let mut command = attest();
+        command
+            .current_dir(self.recipient.path())
+            .args(["evidence", "restore"])
+            .arg(&self.archive)
+            .arg("--trust-store")
+            .arg(self.recipient.path().join(".attest/trust"))
+            .args(["--destination", destination, "--format", "json"])
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1");
+        command
+    }
+
     pub(super) fn mutate_archive(&self, mutation: impl FnOnce(&mut Vec<ArchiveEntry>)) {
         let mut entries = read_archive(&self.archive).unwrap();
         mutation(&mut entries);
@@ -134,6 +197,7 @@ pub(super) fn verify(
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+#[allow(dead_code)]
 pub(super) fn check(result: &Value, name: &str) -> Value {
     result["checks"]
         .as_array()

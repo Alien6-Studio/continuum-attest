@@ -13,8 +13,20 @@ inputs:
     description: "Step name recorded in the receipt"
     required: true
   command:
-    description: "Build command, executed by sh -c"
-    required: true
+    description: "Build command, executed by sh -c; leave empty to run the step that requirements define"
+    default: ""
+  requirements:
+    description: "Step requirements file (attest 1.1+): defines the step when command is empty, and what reuse accepts"
+    default: ""
+  reuse:
+    description: "Evidence reuse: off, observe (report, always run) or enforce (skip a proven step)"
+    default: "off"
+  reuse-receipts:
+    description: "Directory of earlier receipts, supplied by the caller; required when reuse is on"
+    default: ""
+  evidence-mode:
+    description: "package, or receipt-only for a step without declared outputs"
+    default: "package"
   inputs:
     description: "Whitespace-separated declared input paths; no glob expansion"
     default: ""
@@ -57,7 +69,7 @@ outputs:
     description: "Wrapped command exit code, or empty when it did not start"
     value: ${{ steps.build.outputs.build-exit-code }}
   evidence-status:
-    description: "produced or failed, independently of the build outcome"
+    description: "produced, failed, or skipped when evidence was reused; independent of the build outcome"
     value: ${{ steps.build.outputs.evidence-status }}
   publication-status:
     description: "published, failed or skipped, from the actual upload outcome"
@@ -84,7 +96,7 @@ outputs:
     description: "Stable machine-readable failure code, empty on success"
     value: ${{ steps.finish.outputs.error-code }}
   failure-stage:
-    description: "receipt, signing, timestamping, identity, packaging, verification, publication or reporting"
+    description: "reuse, receipt, signing, timestamping, identity, packaging, verification, publication or reporting"
     value: ${{ steps.finish.outputs.failure-stage }}
   receipt:
     description: "Exact receipt path produced by this invocation"
@@ -92,6 +104,24 @@ outputs:
   evidence:
     description: "Local path of the self-contained evidence archive"
     value: ${{ steps.build.outputs.evidence }}
+  delivered-receipt:
+    description: "Local path of the receipt copy published for a later check, if any"
+    value: ${{ steps.build.outputs.delivered-receipt }}
+  reuse-mode:
+    description: "off, observe or enforce"
+    value: ${{ steps.build.outputs.reuse-mode }}
+  reuse-decision:
+    description: "proven, not_proven or unavailable, decided before the step; empty when reuse is off"
+    value: ${{ steps.build.outputs.reuse-decision }}
+  reuse-reason:
+    description: "Stable reason for the decision"
+    value: ${{ steps.build.outputs.reuse-reason }}
+  reuse-receipt:
+    description: "Digest of the original receipt that proves the step, if any"
+    value: ${{ steps.build.outputs.reuse-receipt }}
+  reuse-comparison:
+    description: "agrees, disagrees, unavailable or not_applicable: the new run against that receipt"
+    value: ${{ steps.build.outputs.reuse-comparison }}
 
   log-publication-policy:
     description: "off, required or optional"
@@ -127,6 +157,10 @@ runs:
       env:
         ATTEST_STEP_NAME: ${{ inputs.step-name }}
         ATTEST_COMMAND: ${{ inputs.command }}
+        ATTEST_REQUIREMENTS: ${{ inputs.requirements }}
+        ATTEST_REUSE: ${{ inputs.reuse }}
+        ATTEST_REUSE_RECEIPTS: ${{ inputs.reuse-receipts }}
+        ATTEST_EVIDENCE_MODE: ${{ inputs.evidence-mode }}
         ATTEST_INPUTS: ${{ inputs.inputs }}
         ATTEST_OUTPUTS: ${{ inputs.outputs }}
         ATTEST_KEY: ${{ inputs.key }}
@@ -138,11 +172,11 @@ runs:
         ATTEST_EVIDENCE_POLICY: ${{ inputs.evidence-policy }}
         ATTEST_TRUST_STORE: ${{ inputs.trust-store }}
         ATTEST_IDENTITY_POLICY: ${{ inputs.identity-policy }}
-      run: python3 "$GITHUB_ACTION_PATH/run.py"
+      run: python3 -I "$GITHUB_ACTION_PATH/run.py"
 
     - name: Publish release evidence and build report
       id: publish
-      if: ${{ !cancelled() && steps.build.outputs.evidence != '' }}
+      if: ${{ !cancelled() && steps.build.outputs.upload != '' }}
       continue-on-error: true
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
@@ -162,7 +196,7 @@ runs:
         ATTEST_PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
         ATTEST_PUBLICATION_URL: ${{ steps.publish.outputs.artifact-url }}
       run: |
-        python3 "$GITHUB_ACTION_PATH/run.py" --finalize \
+        python3 -I "$GITHUB_ACTION_PATH/run.py" --finalize \
           --directory "$ATTEST_DIRECTORY" \
           --publication-outcome "$ATTEST_PUBLISH_OUTCOME" \
           --build-outcome "$ATTEST_BUILD_OUTCOME"

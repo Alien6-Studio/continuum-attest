@@ -41,6 +41,14 @@ f8503737faa83251c28b89124929b9578afad2230666408470102c20b82d93b6  tests/fixtures
 e7978e2e593324d035236a265cc4b9bf095073ccb3b01f3f4b0e10ffd9151e36  tests/fixtures/compat/v1.0.1/workspace/attest.yaml
 ec90915fa26ab012a89a88ecc8b47e4dd76c4adfd6abd1fc10e321b0fca18d1d  tests/fixtures/compat/v1.0.1/workspace/in.txt
 ab9f0cbc5b8963bba157b965a7012407cad122c6c9d907ac4d00cb0a2aa47bc9  tests/fixtures/compat/v1.0.1/workspace/out.txt
+8b4279cb79fc8ee841be12b63f12960fd0af295cd1c4d8d105e54c3452461126  tests/fixtures/compat/v1.0.2/wrapped/receipts/build.yaml
+f19c0b40704091420f26aecfabe788ade5b1eeda434f41829859f7e157f74068  tests/fixtures/compat/v1.0.2/wrapped/receipts/test.yaml
+880f6b8ffc682d336137de4677a4605c70cb4476fd1e221209b7c9fd358c56f6  tests/fixtures/compat/v1.0.2/wrapped/requirements.yaml
+d55c33d54966bf7066c90cbccfe2a478807219934fb038957eb2a990dd7f3f05  tests/fixtures/compat/v1.0.2/wrapped/trust/8197582351ad84a18472c2a6e3134e8f.pub
+eb41de7d3d064213f72f55e7153e2ced5238225a44f835904093afca597ac577  tests/fixtures/compat/v1.0.2/wrapped/trust/trust.toml
+74eb3d18d78786b017a738d3410da5bc53cc12152b9515ab6e8e5eeb8c8b8072  tests/fixtures/compat/v1.0.2/wrapped/workspace/message.out
+74eb3d18d78786b017a738d3410da5bc53cc12152b9515ab6e8e5eeb8c8b8072  tests/fixtures/compat/v1.0.2/wrapped/workspace/src/message.txt
+1bc01606258b74a0edc38af7f0ae32577eaa23b370f17511fd80899b788b9313  tests/fixtures/compat/v1.0.2/wrapped/workspace/toolchain.txt
 2f818f31a41b12b47794dee32b3484ab3b568968afc59949e336e387bacd5e95  tests/fixtures/identity/artifact.txt
 6b25ba62934df27b3defdfc1f5dfb50eb92b8194556b490d6506bebc1e11a60f  tests/fixtures/identity/github.sigstore.json
 8d99aa481e63bbe01bdee3338a68e44de90f33209726a74b11d251a17a0c5c11  tests/fixtures/identity/trusted-root.json

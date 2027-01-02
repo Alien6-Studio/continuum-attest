@@ -4,8 +4,11 @@
 
 pub mod archive;
 pub mod capsule;
+pub mod check;
 pub mod core;
 pub mod crypto;
+pub mod diff;
+pub mod doctor;
 pub mod evidence;
 pub mod executor;
 pub mod hashing;
@@ -19,6 +22,7 @@ pub mod publication;
 pub mod sandbox;
 pub mod storage;
 pub mod trust;
+pub mod upgrade;
 pub mod utc;
 pub mod util;
 pub mod verify;

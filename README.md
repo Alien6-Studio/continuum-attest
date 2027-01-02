@@ -24,6 +24,9 @@ $ cargo install continuum-attest --locked
 
 The crate is `continuum-attest`; the command is `attest`.
 
+A binary installed from an archive can later
+[replace itself with a newer signed release](docs/upgrade.md): `attest upgrade`.
+
 ## Quick start
 
 ```console
@@ -80,13 +83,39 @@ Exit codes are `0` pass, `1` verification failure and `2` operational error.
 `--format json` emits one record per receipt, described by a
 [JSON schema](schemas/verification-result-v1.schema.json).
 
-See it accept and refuse a delivery in the
-[supplier delivery example](examples/supplier-delivery/).
+To find out which build and test steps earlier receipts already cover, without
+running anything:
+
+```console
+$ attest check --requirements requirements.yaml --receipts receipts/ --trust-store trusted/
+```
+
+You state the command, inputs, outputs and keys each step requires; see the
+[`attest check` contract](docs/specifications/attest-check-v1.md).
+`attest step run` runs a step exactly as that file defines it, `attest diff`
+shows [what changed](docs/specifications/attest-diff-v1.md) since a receipt, and
+`attest evidence restore` writes the
+[verified outputs](docs/evidence-format.md#restoring-the-outputs) of a package to
+a new directory.
+
+Before a long build, ask what would leave its evidence incomplete or unsigned.
+Nothing is run or changed, and no network is used:
+
+```console
+$ attest doctor --sign --require-source
+```
+
+See [what it checks](docs/specifications/attest-doctor-v1.md).
+
+Two runnable examples: a [supplier delivery](examples/supplier-delivery/)
+accepted, then refused once altered, and a build
+[reused instead of run again](examples/evidence-reuse/).
 
 ## Features
 
 - **CI adoption:** wrap an existing build command and publish its evidence. See
-  the [CI guide](docs/ci-adoption.md).
+  the [CI guide](docs/ci-adoption.md), which also covers
+  [skipping a step that is already proven](docs/ci-adoption.md#reuse-a-step-that-is-already-proven).
 - **Trusted timestamps:** RFC 3161 tokens, verified offline.
 - **Trust bundles:** hand over trusted and revoked keys as one signed file.
 - **Capsules:** run steps in a container image pinned by digest.

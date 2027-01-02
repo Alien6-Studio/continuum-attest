@@ -517,15 +517,15 @@ new = s.replace(old, "result(\"chain-linkage\", Ok(None))")'
 
 mutate "wrapped recompute: changed inputs" src/verify.rs \
   security_invariants wrapped_security::forging_wrapped_inputs_after_transfer_is_refused \
-  'old = "input_hash == step.input_hash"
+  'old = "divergence_detail(divergence, \"input\"))"
 assert s.count(old) == 1
-new = s.replace(old, "true")'
+new = s.replace(old, old + ".or(Ok::<(), String>(()))")'
 
 mutate "wrapped recompute: changed outputs" src/verify.rs \
   security_invariants wrapped_security::forging_wrapped_outputs_after_transfer_is_refused \
-  'old = "output_hash == step.output_hash"
+  'old = "divergence_detail(divergence, \"output\"))"
 assert s.count(old) == 1
-new = s.replace(old, "true")'
+new = s.replace(old, old + ".or(Ok::<(), String>(()))")'
 
 mutate "wrapped recompute: command identity" src/verify.rs \
   security_invariants wrapped_security::forging_wrapped_command_identity_is_refused \
@@ -677,6 +677,258 @@ new = s.replace(old, "")
 old = "            Requirement::Linkage => check_reason(verdict, \"chain-linkage\"),"
 assert new.count(old) == 1
 new = new.replace(old, "            Requirement::LogInclusion => None,\n" + old)'
+
+mutate "reuse: exact argument vector" src/check.rs \
+  security_invariants reuse::forging_reuse_with_another_command_is_refused \
+  'old = "if *command != self.step.command {"
+assert s.count(old) == 1
+new = s.replace(old, "if false {")'
+
+mutate "reuse: exact declarations" src/check.rs \
+  security_invariants reuse::forging_reuse_by_declaring_fewer_inputs_is_refused \
+  'old = "if declared.inputs != self.step.inputs || declared.outputs != self.step.outputs {"
+assert s.count(old) == 1
+new = s.replace(old, "if false {")'
+
+mutate "reuse: current inputs" src/check.rs \
+  security_invariants reuse::forging_reuse_after_changing_an_input_is_refused \
+  'old = "match self.timed(|| workspace.check_inputs(recorded)) {"
+assert s.count(old) == 1
+new = s.replace(old, "match self.timed(|| workspace.check_inputs(recorded).or(Ok::<(), Divergence>(()))) {")'
+
+mutate "reuse: current outputs" src/check.rs \
+  security_invariants reuse::forging_reuse_by_replacing_the_artifact_is_refused \
+  'old = "match self.timed(|| workspace.check_outputs(output_hash)) {"
+assert s.count(old) == 1
+new = s.replace(old, "match self.timed(|| workspace.check_outputs(output_hash).or(Ok::<(), Divergence>(()))) {")'
+
+mutate "reuse: key allowed for the step" src/check.rs \
+  security_invariants reuse::forging_reuse_with_the_key_of_another_step_is_refused \
+  'old = "if !self.step.allowed_keys.contains(&key_id) {"
+assert s.count(old) == 1
+new = s.replace(old, "if false {")'
+
+mutate "reuse: contradictory receipts" src/check.rs \
+  security_invariants reuse::forging_reuse_among_contradictory_receipts_is_refused \
+  'old = "if accepted.len() > 1 {"
+assert s.count(old) == 1
+new = s.replace(old, "if false {")'
+
+mutate "reuse: policy and trust apart from evidence" src/check.rs \
+  security_invariants reuse::forging_reuse_with_a_policy_delivered_as_evidence_is_refused \
+  'old = "!resolve(path)?.starts_with(resolve(receipts)?)"
+assert s.count(old) == 1
+new = s.replace(old, "resolve(path)?.exists() && resolve(receipts)?.exists()")'
+
+# Two places refuse a failed check, so both go: the named ones and the sweep.
+mutate "reuse: signature verified" src/check.rs \
+  security_invariants reuse::forging_reuse_with_an_altered_receipt_is_refused \
+  'named = "if !check.is_some_and(|check| check.status == CheckStatus::Pass) {"
+sweep = ".find(|check| check.status == CheckStatus::Fail)"
+assert s.count(named) == 1 and s.count(sweep) == 1
+new = s.replace(named, "if check.is_none() {").replace(sweep, ".find(|_| false)")'
+
+# A revoked key also fails its signature check when nothing dates the receipt.
+# The reason is what this protects: with a timestamp, it would be accepted.
+mutate "reuse: currently revoked key" src/check.rs \
+  security_invariants reuse::forging_reuse_with_a_revoked_key_is_refused \
+  'old = "KeyTrust::Trusted => {}"
+assert s.count(old) == 1
+new = s.replace(old, "KeyTrust::Trusted | KeyTrust::Revoked(_) => {}")'
+
+mutate "reuse: exact step name" src/check.rs \
+  security_invariants reuse::forging_a_step_selection_with_a_near_miss_name_is_refused \
+  'old = "step.name == name"
+assert s.count(old) == 1
+new = s.replace(old, "step.name.eq_ignore_ascii_case(name)")'
+
+# attest diff: an explanation may not rest on what the receipt does not sign.
+mutate "diff: input manifest bound to a receipt" src/diff.rs \
+  security_invariants reuse::forging_the_file_detail_of_a_comparison_is_refused \
+  'old = "Ok(hash) if *hash == found"
+assert s.count(old) == 1
+new = s.replace(old, "Ok(hash) if !hash.is_empty() || *hash == found")'
+
+mutate "diff: trust shown" src/diff.rs \
+  security_invariants reuse::forging_the_trust_shown_by_a_comparison_is_refused \
+  'old = "if let Some((name, detail)) = crate::check::unmet_check(&verdict) {"
+assert s.count(old) == 1
+new = s.replace(old, "if let Some((name, detail)) = crate::check::unmet_check(&verdict).filter(|_| false) {")'
+
+# attest evidence restore: nothing unverified, nothing active, nothing outside.
+mutate "restore: accepted package only" src/evidence/restore.rs \
+  security_invariants release_handoff::forging_restored_outputs_from_an_untrusted_signer_is_refused \
+  'old = "if !verdict.passed() {"
+assert s.count(old) == 1
+new = s.replace(old, "if false {")'
+
+mutate "restore: keys and hooks" src/evidence/restore.rs \
+  security_invariants release_handoff::forging_trust_or_hooks_through_restored_outputs_is_refused \
+  'old = "part.eq_ignore_ascii_case(name)"
+assert s.count(old) == 1
+new = s.replace(old, "part.eq_ignore_ascii_case(name) && false")'
+
+mutate "restore: regular files only" src/evidence/restore.rs \
+  security_invariants release_handoff::forging_a_link_out_of_the_restored_directory_is_refused \
+  'old = "artifact.kind == \"file\","
+assert s.count(old) == 1
+new = s.replace(old, "!artifact.kind.is_empty(),")'
+
+mutate "restore: new destination" src/evidence/restore.rs \
+  security_invariants release_handoff::forging_a_restored_directory_prepared_in_advance_is_refused \
+  'old = "Ok(_) => anyhow::bail!(\"{} already exists\", path.display()),"
+assert s.count(old) == 1
+new = s.replace(old, "Ok(_) => Ok(()),")'
+
+# attest upgrade: every check between a release page and the installed file.
+mutate "upgrade: manifest signature" src/upgrade.rs \
+  security_invariants upgrade::forging_a_release_with_an_unsigned_manifest_is_refused \
+  'old = """        .verify(&manifest, &bundle, &identity)
+        .map_err(UpgradeError::Signature)?;"""
+assert s.count(old) == 1
+new = s.replace(old, """        .verify(&manifest, &bundle, &identity)
+        .or(Ok::<(), UpgradeError>(()))?;""")'
+
+mutate "upgrade: signer bound to the tag" src/upgrade.rs \
+  security_invariants upgrade::forging_a_release_signed_for_another_tag_is_refused \
+  'old = """release.yml@refs/tags/{}",
+            self.tag
+"""
+assert s.count(old) == 1
+new = s.replace(old, """release.yml@refs/tags/{}",
+            "v1.0.1"
+""")'
+
+mutate "upgrade: signer bound to the commit" src/upgrade.rs \
+  security_invariants upgrade::forging_a_release_by_moving_its_tag_is_refused \
+  'old = """        &self.commit
+"""
+assert s.count(old) == 1
+new = s.replace(old, """        "08ad5ce04b36bc60b31b9bc25e699fe6c4f00d72"
+""")'
+
+mutate "upgrade: commit is a commit" src/upgrade.rs \
+  security_invariants upgrade::forging_a_release_commit_that_is_not_a_commit_is_refused \
+  'old = """if commit.len() != 40 || !is_lower_hex(&commit) {"""
+assert s.count(old) == 1
+new = s.replace(old, """if false {""")'
+
+mutate "upgrade: archive digest" src/upgrade.rs \
+  security_invariants upgrade::forging_a_release_archive_is_refused \
+  'old = """if hex::encode(actual) != expected {"""
+assert s.count(old) == 1
+new = s.replace(old, """if hex::encode(actual).len() != expected.len() {""")'
+
+mutate "upgrade: unique manifest entry" src/upgrade.rs \
+  security_invariants upgrade::forging_a_release_manifest_with_an_ambiguous_entry_is_refused \
+  'old = """[digest] => Ok"""
+assert s.count(old) == 1
+new = s.replace(old, """[digest, ..] => Ok""")'
+
+mutate "upgrade: single regular archive member" src/upgrade.rs \
+  security_invariants upgrade::forging_a_release_archive_layout_is_refused \
+  'old = """if !expected || binary.is_some() {"""
+assert s.count(old) == 1
+new = s.replace(old, """if !expected {""")'
+
+mutate "upgrade: archive member type and name" src/upgrade.rs \
+  security_invariants upgrade::forging_a_release_archive_layout_is_refused \
+  'old = """if !expected || binary.is_some() {"""
+assert s.count(old) == 1
+new = s.replace(old, """if binary.is_some() {""")'
+
+mutate "upgrade: reported version" src/upgrade.rs \
+  security_invariants upgrade::forging_a_release_version_is_refused \
+  'old = """if staged.version_output()? != format!("""
+assert s.count(old) == 1
+new = s.replace(old, """if staged.version_output()?.is_empty() && "" != format!(""")'
+
+mutate "upgrade: explicit downgrade" src/upgrade.rs \
+  security_invariants upgrade::forging_a_silent_downgrade_is_refused \
+  'old = """*version < request.installed && !request.allow_downgrade"""
+assert s.count(old) == 1
+new = s.replace(old, """*version < request.installed && false""")'
+
+mutate "upgrade: refusal in CI" src/upgrade.rs \
+  security_invariants upgrade::forging_an_unpinned_upgrade_in_ci_is_refused \
+  'old = """if request.automated {"""
+assert s.count(old) == 1
+new = s.replace(old, """if false {""")'
+
+mutate "upgrade: Cargo ownership" src/upgrade/install.rs \
+  security_invariants upgrade::forging_ownership_of_a_cargo_installation_is_refused \
+  'old = """if directory.file_name() == Some("bin".as_ref()) {"""
+assert s.count(old) == 1
+new = s.replace(old, """if false {""")'
+
+mutate "upgrade: Cosign identity" src/upgrade/cosign.rs \
+  security_invariants upgrade::forging_a_release_from_another_workflow_is_refused \
+  'old = """            .arg("--certificate-identity")
+            .arg(identity.certificate_identity())
+"""
+assert s.count(old) == 1
+new = s.replace(old, """            .args(["--certificate-identity-regexp", ".*"])
+""")'
+
+mutate "upgrade: Cosign issuer" src/upgrade/cosign.rs \
+  security_invariants upgrade::forging_a_release_from_another_workflow_is_refused \
+  'old = """            .args(["--certificate-oidc-issuer", ISSUER])
+"""
+assert s.count(old) == 1
+new = s.replace(old, """            .args(["--certificate-oidc-issuer-regexp", ISSUER])
+""")'
+
+mutate "upgrade: Cosign commit" src/upgrade/cosign.rs \
+  security_invariants upgrade::forging_a_release_from_another_workflow_is_refused \
+  'old = """            .args(["--certificate-github-workflow-sha", identity.commit()])
+"""
+assert s.count(old) == 1
+new = s.replace(old, """""")'
+
+mutate "upgrade: Cosign verdict" src/upgrade/cosign.rs \
+  security_invariants upgrade::forging_a_release_signature_cosign_rejects_is_refused \
+  'old = """            .success()
+"""
+assert s.count(old) == 1
+new = s.replace(old, """            .to_string().starts_with("exit")
+""")'
+
+mutate "upgrade: Cosign environment" src/upgrade/cosign.rs \
+  security_invariants upgrade::forging_the_trust_root_through_the_environment_is_refused \
+  'old = """            .env_clear()
+"""
+assert s.count(old) == 1
+new = s.replace(old, """""")'
+
+mutate "doctor: trust store readable" src/doctor.rs \
+  security_invariants doctor::forging_readiness_from_an_unreadable_trust_store_is_refused \
+  'old = """                "reuse.trust_store",
+                None,
+                Status::Blocking,"""
+assert s.count(old) == 1
+new = s.replace(old, """                "reuse.trust_store",
+                None,
+                Status::Warning,""")'
+
+mutate "doctor: key trusted now" src/doctor.rs \
+  security_invariants doctor::forging_readiness_from_a_revoked_key_is_refused \
+  'old = """            KeyTrust::Trusted
+"""
+assert s.count(old) == 1
+new = s.replace(old, """            KeyTrust::Trusted | KeyTrust::Revoked(_)
+""")'
+
+mutate "doctor: policy independent of receipts" src/doctor.rs \
+  security_invariants doctor::forging_readiness_with_policy_among_the_receipts_is_refused \
+  'old = """require_independent(what, path, &reuse.receipts).is_err()"""
+assert s.count(old) == 1
+new = s.replace(old, """require_independent(what, path, &reuse.receipts).is_err() && false""")'
+
+mutate "doctor: trust policy readable before signing" src/doctor.rs \
+  security_invariants doctor::forging_readiness_to_sign_with_a_broken_trust_policy_is_refused \
+  'old = """if TrustPolicy::load(&store.trust_dir()).is_err() {"""
+assert s.count(old) == 1
+new = s.replace(old, """if false {""")'
 
 # Deliberately not mutated: the archive's per-event id check is diagnostics,
 # not an independent protection. Since the chain root covers each event's full
