@@ -1,7 +1,9 @@
-# 1.0.2 — Quiet Harbor
+# 1.1.0 — Clear Horizon
 
-Maintenance release. Commands, verdicts, exit codes and evidence formats are
-those of 1.0.1, and evidence signed by 1.0.1 still verifies.
+A build or test that a trusted machine already ran does not have to run again:
+`attest check` decides offline whether its signed receipt still matches. The new
+commands and options are opt-in. Existing verdicts, exit codes and formats do not
+change, and CI jobs that do not enable reuse still run every step.
 
 ## Install
 
@@ -13,44 +15,50 @@ available, use Rust 1.89 or later.
 cargo install continuum-attest --version __VERSION__ --locked
 ```
 
-## Software
+## Upgrade from 1.0.2
 
-- `run --check-reproducibility` removes its two working copies before signing.
-  A refused signature or timestamp no longer leaves them on disk.
-- The command line and the pipeline runner are split into smaller steps, with
-  more tests. Order, messages and outcomes do not change.
-- In GitHub Actions and GitLab CI, `run` warns on stderr when Git cannot
-  establish the source commit or origin, and says what to check. Receipts and
-  exit codes do not change.
-- The GitHub action and GitLab component check that the installed executable
-  reports the requested version, not only the archive's SHA-256. A mismatch
-  stops the job before the build.
-- Dependencies are updated. Hashes and evidence do not change.
+1.0.2 has no `upgrade` command: install this version by hand, once, as described
+in [Upgrading attest](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/docs/upgrade.md#from-102-or-earlier).
+Wrapped receipts signed by 1.0.2 can be reused.
 
-## Example
+In CI, keep the version and SHA-256 pinned in the job. `attest upgrade` refuses
+to replace the executable there.
 
-- [Supplier delivery](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/examples/supplier-delivery/README.md):
-  a supplier signs a delivery, and a recipient verifies it offline and sees an
-  altered one refused.
+## Reuse evidence
 
-## Documentation
-
-- [What each verification establishes](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/docs/verification-guarantees.md),
-  and what it does not, with the matching commands and exit codes.
-- [Large artifacts](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/docs/large-artifacts.md):
-  which files to attest directly, and when to attest a list of digests.
-- The README is shorter, and two outdated security limits are corrected.
+- `attest check` says, for each step you require, whether a trusted receipt
+  proves it. It runs nothing and uses no network.
+  [Contract](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/docs/specifications/attest-check-v1.md).
+- `attest step run` runs a step exactly as that file defines it, and
+  `attest step show` prints the definition.
+- `attest evidence restore` writes the verified outputs of a package to a new
+  directory. A refused package writes nothing.
+- `attest diff` shows what changed between two receipts, or since one. With
+  `run --wrap --input-manifest`, it can name the changed input files.
 
 ## Continuous integration
 
-- Evidence published with 1.0.1 is now a test fixture: each change must still
-  verify it.
-- Version, lock file, notes, file names and the complete set of artifacts are
-  checked before anything is signed or published.
-- The whole release can be rehearsed from a branch with a temporary key. A
-  rehearsal publishes nothing.
-- The optional copy of the receipts to Attest Enterprise is sent after the
-  GitHub Release exists, and cannot block it.
+- The GitHub action and the GitLab component accept `reuse`: `off` by default,
+  `observe` to report decisions while running every step, and `enforce` to skip a
+  proven step. Requirements and trusted keys must come from outside the checkout.
+  [Guide](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/docs/ci-adoption.md#reuse-a-step-that-is-already-proven).
+- `evidence-mode: receipt-only` publishes the signed receipt of a step without
+  outputs, such as a test.
+- Build production releases again, in an environment you control: a receipt does
+  not show that the machine that produced it was honest.
+
+## Diagnose and update
+
+- `attest doctor` explains what would leave evidence incomplete, unsigned or
+  impossible to reuse, before the build. It is read-only and offline.
+- `attest upgrade` installs a newer release after Cosign has verified who signed
+  it. `attest upgrade --check` only reports whether one exists.
+
+## Example
+
+- [Evidence reuse](https://github.com/Alien6-Studio/continuum-attest/blob/v__VERSION__/examples/evidence-reuse/README.md):
+  a build and a test are reused in a second workspace, then run again when
+  something changes.
 
 ## Verify the download
 
